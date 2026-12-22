@@ -443,3 +443,24 @@ fn argument_list_wrapped_by_the_width_inside_a_branch_stays_wrapped() {
         assert!(output.starts_with("IF (nA\n"), "{output}");
     }
 }
+
+#[test]
+fn single_line_call_with_comment_and_forced_break_is_idempotent() {
+    // The comment keeps the list on its source layout. The nested call forces a
+    // break, so the first pass must already lay the list out one argument per
+    // line, as the second pass does.
+    let style = StyleConfig::default();
+
+    let output = assert_idempotent("x := F(a, b (* note *) OR G(p := 1, q := 2));", &style);
+    // Continuation lines start under the first argument of `F(` and under the
+    // first argument of `G(`.
+    let under_f = " ".repeat("x := F(".len());
+    let under_g = " ".repeat(under_f.len() + "b (* note *) OR G(".len());
+    assert_eq!(
+        output,
+        format!("x := F(a,\n{under_f}b (* note *) OR G(p := 1,\n{under_g}q := 2));")
+    );
+
+    // The comment inside a parenthesized argument takes the same path.
+    assert_idempotent("x := F(a, (b (* note *) OR G(p := 1, q := 2)));", &style);
+}

@@ -948,7 +948,15 @@ fn format_arg_list_source_layout(al: &tctidy_syntax::SyntaxNode, f: &FormatConte
             out.push(text(f.paren_pad()));
         }
         out.push(text(")"));
-        return concat(out);
+        // An argument that is forced to break (a nested call with two named
+        // arguments, a hard line, …) cannot stay on the `(` line. A second pass
+        // would read the line break it leaves as a source break and lay the list
+        // out one argument per line, so the first pass lays it out that way too:
+        // fall through to the multi-line layout below.
+        let flat = concat(out);
+        if !doc_forces_break(&flat) {
+            return flat;
+        }
     }
     let name_col = args
         .iter()
@@ -1004,6 +1012,32 @@ fn format_arg_list_source_layout(al: &tctidy_syntax::SyntaxNode, f: &FormatConte
         align_current(concat([open_gap, concat(inner)])),
         text(")"),
     ])
+}
+
+/// Whether `doc` forces its enclosing group to break, by the same rules as the
+/// printer's `propagate_breaks`: a hard line, a `BreakParent`, or a group that
+/// contains one. A break behind an `IfBreak` or in deferred line-suffix content
+/// does not count.
+fn doc_forces_break(doc: &Doc) -> bool {
+    match doc {
+        Doc::Text(..)
+        | Doc::LineSuffixBoundary
+        | Doc::LineSuffix(_)
+        | Doc::IfBreak { .. }
+        | Doc::IndentIfBreak { .. } => false,
+        Doc::Line(kind) => matches!(kind, LineKind::Hard | LineKind::HardLiteral),
+        Doc::BreakParent => true,
+        Doc::Concat(parts) | Doc::Fill(parts) => parts.iter().any(doc_forces_break),
+        Doc::Group {
+            content,
+            should_break,
+            ..
+        } => *should_break || doc_forces_break(content),
+        Doc::Indent(content)
+        | Doc::Align { content, .. }
+        | Doc::AlignCurrent(content)
+        | Doc::Label(_, content) => doc_forces_break(content),
+    }
 }
 
 /// The `COMMA` token immediately following `node` among its siblings.

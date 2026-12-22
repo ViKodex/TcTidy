@@ -30,6 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sends one when the Windows system code page is UTF-8, and every open POU
   then failed to format. Formatted raw ST is written to stdout without the
   mark; TwinCAT XML keeps it.
+- Formatter: a call argument list written on one line that carries a block
+  comment and has an argument forced to break (for example a nested call with
+  two named arguments) is now laid out one argument per line on the first
+  pass. It used to stay on one line, so a second pass then laid it out one
+  argument per line and `tctidy --check` reported a file that had just been
+  formatted.
 
 ## [0.5.0] - 2026-11-06
 
