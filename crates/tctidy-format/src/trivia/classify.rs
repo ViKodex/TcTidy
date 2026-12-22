@@ -20,6 +20,11 @@ pub(crate) struct Piece {
 }
 
 impl Piece {
+    /// Whether this is a `//` comment, which always ends its line.
+    pub(crate) fn is_line_comment(&self) -> bool {
+        self.text.starts_with("//")
+    }
+
     /// Build a piece from a trivia token, or `None` if the token is plain
     /// whitespace/newline (carries no content to preserve).
     pub(crate) fn from_token(tok: &SyntaxToken) -> Option<Piece> {

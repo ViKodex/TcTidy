@@ -19,10 +19,10 @@ mod print;
 
 use std::collections::HashMap;
 
-use tctidy_syntax::{SyntaxNode, SyntaxToken};
+use tctidy_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 pub(crate) use classify::Piece;
-pub(crate) use print::{dangling_doc, gap_doc, leading_doc, trailing_doc};
+pub(crate) use print::{dangling_doc, gap_doc, leading_doc, trailing_doc, trailing_in_place};
 
 /// A leading piece together with the number of blank lines that preceded it.
 #[derive(Debug, Clone)]
@@ -110,27 +110,27 @@ impl Comments {
         self.trailing.get(tok).map_or(&[], Vec::as_slice)
     }
 
-    /// The trailing pieces of the *last* item of a separated list: those after
-    /// its last token, then those after a trailing comma the source wrote after
-    /// it. The comma itself may be dropped or kept by the trailing-separator
-    /// policy, but a comment bound to it must survive either way.
-    pub(crate) fn trailing_of_last_item(&self, item: &SyntaxNode) -> Vec<Piece> {
-        let mut pieces: Vec<Piece> = last_sig_token(item)
-            .map(|t| self.trailing(&t).to_vec())
-            .unwrap_or_default();
-        let mut cur = item.next_sibling_or_token();
-        while let Some(el) = cur {
-            match el.as_token() {
-                Some(t) if t.kind() == tctidy_syntax::SyntaxKind::COMMA => {
-                    pieces.extend_from_slice(self.trailing(t));
-                    break;
-                }
-                Some(t) if t.kind().is_trivia() => {}
-                _ => break,
+    /// The comments between the *last* item of a separated list and the closing
+    /// delimiter: those that end the item's line, then those on their own line.
+    /// The source may have a trailing comma there. The trailing-separator policy
+    /// may drop it, but a comment bound to it must survive either way.
+    pub(crate) fn after_last_item(&self, item: &SyntaxNode) -> (Vec<Piece>, Vec<LeadingPiece>) {
+        let mut same_line = self.trailing_of(item).to_vec();
+        let mut own_line = Vec::new();
+        if let Some(comma) = next_comma(item) {
+            let after = self.trailing(&comma);
+            own_line.extend_from_slice(self.leading(&comma));
+            // Two `//` comments cannot share the end of the line.
+            if own_line.is_empty() && !same_line.iter().any(Piece::is_line_comment) {
+                same_line.extend_from_slice(after);
+            } else {
+                own_line.extend(after.iter().map(|piece| LeadingPiece {
+                    piece: piece.clone(),
+                    blank_before: 0,
+                }));
             }
-            cur = el.next_sibling_or_token();
         }
-        pieces
+        (same_line, own_line)
     }
 
     /// Blank lines recorded immediately before `tok`.
@@ -192,6 +192,40 @@ pub(crate) fn last_sig_token(node: &SyntaxNode) -> Option<SyntaxToken> {
         .filter_map(|e| e.into_token())
         .filter(|t| !t.kind().is_trivia())
         .last()
+}
+
+/// The nearest significant (non-trivia) token before `tok` in the whole stream.
+pub(crate) fn prev_sig_token(tok: &SyntaxToken) -> Option<SyntaxToken> {
+    let mut cur = tok.prev_token();
+    while let Some(t) = cur {
+        if !t.kind().is_trivia() {
+            return Some(t);
+        }
+        cur = t.prev_token();
+    }
+    None
+}
+
+/// The first direct child token of `node` of the given kind.
+pub(crate) fn token_of(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .find(|t| t.kind() == kind)
+}
+
+/// The `COMMA` token immediately following `node` among its siblings (skipping
+/// trivia), if any.
+pub(crate) fn next_comma(node: &SyntaxNode) -> Option<SyntaxToken> {
+    let mut cur = node.next_sibling_or_token();
+    while let Some(el) = cur {
+        match el.as_token() {
+            Some(t) if t.kind() == SyntaxKind::COMMA => return Some(t.clone()),
+            Some(t) if t.kind().is_trivia() => {}
+            _ => return None,
+        }
+        cur = el.next_sibling_or_token();
+    }
+    None
 }
 
 /// Whether `tok` is preceded by a newline in its trivia gap.

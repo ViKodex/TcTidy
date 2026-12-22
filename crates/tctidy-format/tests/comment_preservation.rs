@@ -4,6 +4,7 @@
 //! `IF (a) // why\n OR (b) // why2\nTHEN`) must be kept. Comments are data,
 //! losing them silently is the worst class of bug a formatter can have.
 
+use tctidy_format::style::TrailingSeparator;
 use tctidy_format::{format_declaration, format_implementation, StyleConfig};
 use tctidy_pretty::LineEnding;
 use tctidy_syntax::tokens::lex;
@@ -568,22 +569,211 @@ fn comment_before_statement_semicolon_is_kept() {
     }
 }
 
-/// The output guard: a comment that some rule fails to print makes formatting
-/// fail (the caller keeps the input) rather than disappear. `JMP (* c *) lbl;`
-/// is such a position; once a rule keeps that comment, pick another unprinted
-/// position for this test.
+/// Where a comment goes in the positions no rule used to print, which made the
+/// formatter refuse the file. `comment_gaps.rs` covers every position, this pins
+/// the layout of the common ones.
 #[test]
-fn a_comment_no_rule_prints_is_refused_not_dropped() {
-    let src = "JMP (* c *) lbl;";
-    let err = format_implementation(
-        &parse_implementation(src),
-        &StyleConfig::default(),
-        LineEnding::Lf,
-    )
-    .expect_err("an unprinted comment must refuse formatting");
-    let message = err.to_string();
-    assert!(
-        message.contains("`(* c *)` would be lost"),
-        "unexpected message: {message}"
-    );
+fn comments_keep_their_place_around_statement_tokens() {
+    let cases = [
+        ("x := (a (* old *));", "x := (a (* old *));"),
+        ("x := arr[i (* old *)];", "x := arr[i (* old *)];"),
+        ("F((* none *));", "F((* none *));"),
+        (
+            "Motor(Enable := bRun (* old *),\n      Speed  := 10);",
+            "Motor(Enable := bRun (* old *),\n      Speed  := 10);",
+        ),
+        (
+            "Motor(Enable := bRun,\n      Speed  := 10 (* old *));",
+            "Motor(Enable := bRun,\n      Speed  := 10 (* old *));",
+        ),
+        // A `//` comment ends the line, after the comma.
+        (
+            "Motor(Enable := bRun // old\n    , Speed := 10);",
+            "Motor(Enable := bRun, // old\n      Speed  := 10);",
+        ),
+        // The next argument is laid out as if the comment was already there.
+        (
+            "x := F(a // old\n    , b OR c OR d OR e);",
+            "x := F(a, // old\n       b OR c OR d OR e);",
+        ),
+        // One argument per line when a `//` comment, or a source line break at an
+        // operator of a commented argument, breaks one of them.
+        (
+            "Motor(Enable := bA AND // ready\n    bB, Speed := 10);",
+            "Motor(Enable := bA AND // ready\n          bB,\n      Speed  := 10);",
+        ),
+        (
+            "Motor(Enable := bA (* ready *) AND\n    bB, Speed := 10);",
+            "Motor(Enable := bA (* ready *) AND\n          bB,\n      Speed  := 10);",
+        ),
+        (
+            "Motor(Enable := (bA // ready\n    OR bB), Speed := 10);",
+            "Motor(Enable := (bA // ready\n          OR bB),\n      Speed  := 10);",
+        ),
+        // So does a line break before the `)`.
+        ("F(a, b (* old *)\n);", "F(a,\n  b (* old *));"),
+        // A line break deeper in the argument does not count: the first pass may
+        // have added it.
+        (
+            "Motor(Enable := (bA (* ready *) AND\n    bB), Speed := 10);",
+            "Motor(Enable := (bA (* ready *) AND\n          bB), Speed := 10);",
+        ),
+        // A name alone on its line is not padded.
+        (
+            "Motor(Enable := bRun,\n      Dir\n      (* old *)\n      := bB);",
+            "Motor(Enable := bRun,\n      Dir\n      (* old *)\n      := bB);",
+        ),
+        // Two of them at the end of a call stay on their own lines.
+        (
+            "Motor(Enable := bRun,\n      Speed := 10 // fast\n); // start",
+            "Motor(Enable := bRun,\n      Speed  := 10 // fast\n      ); // start",
+        ),
+        (
+            "IF (* old *) bRun THEN\n    x := 1;\nELSIF (* old *) b THEN\n    x := 2;\nEND_IF",
+            "IF (* old *) bRun THEN\n    x := 1;\nELSIF (* old *) b THEN\n    x := 2;\nEND_IF",
+        ),
+        (
+            "IF // why\nbRun THEN\n    x := 1;\nEND_IF",
+            "IF // why\n    bRun THEN\n    x := 1;\nEND_IF",
+        ),
+        (
+            "WHILE (* old *) bRun DO\n    x := 1;\nEND_WHILE",
+            "WHILE (* old *) bRun DO\n    x := 1;\nEND_WHILE",
+        ),
+        (
+            "REPEAT // retry\n    x := 1;\n    (* last *)\nUNTIL bDone // done\nEND_REPEAT",
+            "REPEAT // retry\n    x := 1;\n    (* last *)\nUNTIL bDone // done\nEND_REPEAT",
+        ),
+        (
+            "FOR i := 1 (* first *) TO 5 (* last *) DO\n    x := 1;\nEND_FOR",
+            "FOR i := 1 (* first *) TO 5 (* last *) DO\n    x := 1;\nEND_FOR",
+        ),
+        (
+            "CASE n OF\n    1, (* first *)\n    2 (* second *):\n        x := 1;\nEND_CASE",
+            "CASE n OF\n    1, (* first *)\n    2 (* second *):\n        x := 1;\nEND_CASE",
+        ),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(imp(src), expected, "{src:?}");
+        assert_eq!(imp(expected), expected, "second pass of {src:?}");
+    }
+}
+
+#[test]
+fn comments_keep_their_place_around_declaration_tokens() {
+    let cases = [
+        (
+            "VAR // timers\n    tDelay : TIME := T#2S (* old *);\n    n : INT (* old *) := 1;\nEND_VAR",
+            "VAR // timers\n    tDelay : TIME := T#2S (* old *);\n    n      : INT (* old *) := 1;\nEND_VAR",
+        ),
+        (
+            "VAR\n    fb : FB_A(x := 1) (* old *);\n    n : INT (* old *);\nEND_VAR",
+            "VAR\n    fb : FB_A(x := 1) (* old *);\n    n  : INT (* old *);\nEND_VAR",
+        ),
+        (
+            "VAR\n    b AT %I* (* card 1 *) : BOOL;\nEND_VAR",
+            "VAR\n    b AT %I* (* card 1 *) : BOOL;\nEND_VAR",
+        ),
+        (
+            "TYPE T : STRUCT // data\n    a : INT;\nEND_STRUCT // end\nEND_TYPE",
+            "TYPE T : STRUCT // data\n    a : INT;\nEND_STRUCT // end\nEND_TYPE",
+        ),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(dec(src), expected, "{src:?}");
+        assert_eq!(dec(expected), expected, "second pass of {src:?}");
+    }
+}
+
+/// `TYPE T EXTENDS LIB.U` used to come out as `EXTENDS LIB`.
+#[test]
+fn a_qualified_base_structure_is_kept_whole() {
+    let src = "TYPE T EXTENDS LIB.ST_Base : STRUCT\n    a : INT;\nEND_STRUCT\nEND_TYPE";
+    assert_eq!(dec(src), src);
+}
+
+/// A nested call that breaks does not make a commented list on one line break
+/// too on the next pass.
+#[test]
+fn a_nested_break_in_a_commented_list_is_stable() {
+    let once = imp("x := F((* c *) G(a := 1, b := 2), c);");
+    assert_eq!(imp(&once), once);
+}
+
+/// A commented argument broken between its operands stays aligned inside the
+/// parenthesis of the call.
+#[test]
+fn a_commented_argument_broken_over_lines_stays_aligned() {
+    let src = "x := y + TO_DINT((a - b) * (* s1 *)\n                     (c - d) * (* s2 *)\n                     1000);";
+    let expected = "x := y + TO_DINT((a - b) * (* s1 *)\n                     (c - d) * (* s2 *)\n                     1000);";
+    assert_eq!(imp(src), expected);
+}
+
+/// With one argument, the output drops the line breaks around it: they must not
+/// choose a layout that the next pass would not choose again.
+#[test]
+fn line_breaks_around_a_single_commented_argument_are_stable() {
+    let padded = StyleConfig {
+        space_inside_parens: true,
+        ..StyleConfig::default()
+    };
+    let trailing_comma = StyleConfig {
+        trailing_comma_collection: TrailingSeparator::WhenBroken,
+        ..StyleConfig::default()
+    };
+    let cases = [
+        "F(a + // why\n  b\n);",
+        "F(\n    p := NOT a (* c *)\n);",
+        "F(a (* c *)\n  , (* d *)\n);",
+        "F(\n    a (* c *) + b\n);",
+    ];
+    for style in [&padded, &trailing_comma] {
+        let format = |src: &str| {
+            format_implementation(&parse_implementation(src), style, LineEnding::Lf)
+                .expect("implementation formats cleanly")
+        };
+        for src in cases {
+            let once = format(src);
+            assert_eq!(format(&once), once, "{src:?}");
+        }
+    }
+}
+
+/// The trailing comma of a list on several lines, when a comment keeps the only
+/// line break around its single argument.
+#[test]
+fn a_single_commented_argument_on_its_own_line_takes_the_trailing_comma() {
+    let style = StyleConfig {
+        trailing_comma_collection: TrailingSeparator::WhenBroken,
+        ..StyleConfig::default()
+    };
+    for src in ["F(\n  (* c *)\n  a,);", "F(a, (* c *)\n  );"] {
+        let out = format_implementation(&parse_implementation(src), &style, LineEnding::Lf)
+            .expect("implementation formats cleanly");
+        assert_eq!(out, src);
+    }
+}
+
+/// The base type and the interfaces stay on the header line, or keep the source
+/// lines of their list, indented.
+#[test]
+fn a_header_clause_written_on_the_next_line_is_joined_or_indented() {
+    let cases = [
+        (
+            "TYPE T EXTENDS\nST_Base : STRUCT\n    a : INT;\nEND_STRUCT\nEND_TYPE",
+            "TYPE T EXTENDS ST_Base : STRUCT\n    a : INT;\nEND_STRUCT\nEND_TYPE",
+        ),
+        (
+            "FUNCTION_BLOCK F EXTENDS\nFB_Base",
+            "FUNCTION_BLOCK F EXTENDS FB_Base",
+        ),
+        (
+            "FUNCTION_BLOCK F IMPLEMENTS I_A,\nI_B, // old\nI_C",
+            "FUNCTION_BLOCK F IMPLEMENTS I_A,\n    I_B, // old\n    I_C",
+        ),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(dec(src), expected, "{src:?}");
+        assert_eq!(dec(expected), expected, "second pass of {src:?}");
+    }
 }

@@ -9,11 +9,14 @@ use tctidy_syntax::ast::{AstNode, BinExpr, Expr, NamedArg};
 use tctidy_syntax::{SyntaxKind, SyntaxToken};
 
 use crate::context::FormatContext;
+use crate::rules::decl_section::dangling_inner;
 use crate::style::{
     CallArgumentLayout, CollectionBreak, LogicalExpressionLayout, ParenthesizedExpressionLayout,
+    TrailingSeparator,
 };
 use crate::trivia::{
-    first_sig_token, gap_doc, last_sig_token, leading_doc, token_after_newline, trailing_doc,
+    first_sig_token, gap_doc, last_sig_token, leading_doc, next_comma, prev_sig_token,
+    token_after_newline, token_of, trailing_doc, trailing_in_place, Piece,
 };
 use crate::verbatim::verbatim;
 
@@ -116,7 +119,7 @@ fn render_expr_with_layout(
                 .unwrap_or_else(nil);
             let seg = q
                 .segment()
-                .map(|n| atom(&Expr::Name(n), f))
+                .map(|n| concat([f.gap_before(n.syntax(), ""), atom(&Expr::Name(n), f)]))
                 .unwrap_or_else(nil);
             // A comment before the `.` of a method chain (`a.B() // note` then
             // `.C()` on the next line) keeps its place and the source line break;
@@ -151,35 +154,21 @@ fn render_expr_with_layout(
                 .base()
                 .map(|e| render_expr(&e, f, indented))
                 .unwrap_or_else(nil);
-            let indices: Vec<_> = i.indices().collect();
-            let open = i
-                .syntax()
-                .children_with_tokens()
-                .filter_map(|element| element.into_token())
-                .find(|token| token.kind() == SyntaxKind::L_BRACK);
-            let mut parts = vec![base, text("[")];
-            if let (Some(open), Some(first)) = (&open, indices.first()) {
-                parts.push(gap_to_node(open, first.syntax(), f, "").0);
-            }
-            for (index, value) in indices.iter().enumerate() {
-                if index > 0 {
-                    parts.push(text(","));
-                    let gap = next_comma(indices[index - 1].syntax())
-                        .map(|comma| gap_to_node(&comma, value.syntax(), f, " ").0)
-                        .unwrap_or_else(|| text(" "));
-                    parts.push(gap);
-                }
-                parts.push(format_expr(value, f));
-            }
-            parts.push(text("]"));
-            concat(parts)
+            let indices: Vec<_> = i.indices().map(|e| e.syntax().clone()).collect();
+            let open =
+                token_of(i.syntax(), SyntaxKind::L_BRACK).map_or_else(nil, |open| f.gap(&open, ""));
+            let close = token_of(i.syntax(), SyntaxKind::R_BRACK);
+            let list = flat_list(&indices, close, "", f, |index| item_doc(index, 0, f));
+            concat([base, open, text("["), list, text("]")])
         }
         Expr::Deref(d) => {
             let base = d
                 .base()
                 .map(|e| render_expr(&e, f, indented))
                 .unwrap_or_else(nil);
-            concat([base, text("^")])
+            let gap =
+                token_of(d.syntax(), SyntaxKind::CARET).map_or_else(nil, |caret| f.gap(&caret, ""));
+            concat([base, gap, text("^")])
         }
         Expr::Call(c) => {
             let callee = c
@@ -311,6 +300,8 @@ fn binary_level(kind: SyntaxKind) -> Option<u8> {
     })
 }
 
+/// Whether `node` has to follow its source lines: it has comments, or line breaks
+/// that the style preserves.
 fn requires_source_layout(node: &tctidy_syntax::SyntaxNode, f: &FormatContext) -> bool {
     let mut has_line_break = false;
     for token in node
@@ -326,7 +317,23 @@ fn requires_source_layout(node: &tctidy_syntax::SyntaxNode, f: &FormatContext) -
             _ => {}
         }
     }
-    f.style.preserve_line_breaks && has_line_break
+    f.style.preserve_line_breaks && has_line_break || receives_comment(node, f)
+}
+
+/// Whether the output puts a comment just before `node`: a `//` comment between the
+/// previous item and its comma moves after the comma. The second pass sees it
+/// there, so the first one must already choose the same layout.
+fn receives_comment(node: &tctidy_syntax::SyntaxNode, f: &FormatContext) -> bool {
+    first_sig_token(node)
+        .and_then(|first| prev_sig_token(&first))
+        .filter(|previous| previous.kind() == SyntaxKind::COMMA)
+        .and_then(|comma| prev_sig_token(&comma))
+        .is_some_and(|item_end| {
+            f.comments
+                .trailing(&item_end)
+                .iter()
+                .any(Piece::is_line_comment)
+        })
 }
 
 fn format_bin_source_layout(b: &BinExpr, f: &FormatContext, indented: bool) -> Doc {
@@ -562,20 +569,14 @@ fn format_paren_source_layout(
         Some(SyntaxKind::L_BRACK) => ("[", "]"),
         _ => ("(", ")"),
     };
+    let close = node
+        .children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .find(|t| matches!(t.kind(), SyntaxKind::R_PAREN | SyntaxKind::R_BRACK));
     let items: Vec<_> = node.children().collect();
 
-    let is_named_initializer = !items.is_empty()
-        && items
-            .iter()
-            .all(|item| NamedArg::cast(item.clone()).is_some());
-    let too_many_named_fields =
-        is_named_initializer && items.len() > usize::from(f.style.struct_initializer_max_inline);
-    let array_max_inline = usize::from(f.style.array_initializer_max_inline);
-    let too_many_array_values = lhs == "["
-        && !is_named_initializer
-        && array_max_inline > 0
-        && items.len() > array_max_inline;
-    let too_many_items = too_many_named_fields || too_many_array_values;
+    let is_named_initializer = is_named_initializer(&items);
+    let too_many_items = exceeds_inline_limit(node, f);
     if too_many_items {
         // A comment after `(` or before the first field needs its source line.
         // Comments on later fields can follow the hanging layout.
@@ -585,11 +586,12 @@ fn format_paren_source_layout(
                     .first()
                     .is_some_and(|first| f.comments.leading_of(first).is_empty())
         });
-        let close_has_leading_comment = node
-            .children_with_tokens()
-            .filter_map(|element| element.into_token())
-            .find(|token| matches!(token.kind(), SyntaxKind::R_PAREN | SyntaxKind::R_BRACK))
-            .is_some_and(|token| !f.comments.leading(&token).is_empty());
+        let close_has_leading_comment = close
+            .as_ref()
+            .is_some_and(|token| !f.comments.leading(token).is_empty())
+            || items
+                .last()
+                .is_some_and(|last| !f.comments.after_last_item(last).1.is_empty());
         let preserve_open_break = f.style.preserve_line_breaks && paren_is_multiline(node);
         if first_field_can_hang && !close_has_leading_comment && !preserve_open_break {
             let name_col = items
@@ -610,28 +612,15 @@ fn format_paren_source_layout(
         } else {
             ""
         };
-        let mut out = vec![text(lhs)];
-        if let (Some(open), Some(first)) = (&open, items.first()) {
-            out.push(gap_to_node(open, first, f, pad).0);
-        }
-        for (i, item) in items.iter().enumerate() {
-            if i > 0 {
-                out.push(text(","));
-                let gap = next_comma(&items[i - 1])
-                    .map(|comma| gap_to_node(&comma, item, f, " ").0)
-                    .unwrap_or_else(|| text(" "));
-                out.push(gap);
-            }
-            // A parenthesized expression shares the enclosing continuation
-            // indent; an initializer item starts fresh.
-            out.push(match Expr::cast(item.clone()) {
+        // A parenthesized expression shares the enclosing continuation indent;
+        // an initializer item starts fresh.
+        let list = flat_list(&items, close, pad, f, |item| {
+            match Expr::cast(item.clone()) {
                 Some(expr) => render_expr(&expr, f, indented),
                 None => item_doc(item, 0, f),
-            });
-        }
-        out.push(text(pad));
-        out.push(text(rhs));
-        return concat(out);
+            }
+        });
+        return concat([text(lhs), list, text(rhs)]);
     }
 
     // The `:=` column aligns the named fields by their widest name.
@@ -647,10 +636,17 @@ fn format_paren_source_layout(
         return hanging_named_initializer(lhs, rhs, &items, name_col, f);
     }
 
-    let min = f.style.trailing_comment_min_spaces as usize;
     let (open_gap, open_breaks) = match (&open, items.first()) {
         (Some(open), Some(first)) => gap_to_node(open, first, f, ""),
         _ => (nil(), false),
+    };
+    // The first item goes to its own line: a comment beside the `(` stays there.
+    let open_gap = match &open {
+        Some(open) if !open_breaks => trailing_doc(
+            f.comments.trailing(open),
+            f.style.trailing_comment_min_spaces as usize,
+        ),
+        _ => open_gap,
     };
     let mut body = Vec::new();
     for (i, n) in items.iter().enumerate() {
@@ -664,19 +660,11 @@ fn format_paren_source_layout(
         }
         body.push(item_doc(n, name_col, f));
         let is_last = i + 1 == items.len();
-        if !is_last || f.emit_trailing_sep(f.style.trailing_comma_collection) {
-            body.push(text(","));
-        }
-        // A trailing comment on the item line (bound to the following comma, or
-        // for the last item to its own last token) is preserved.
-        let trailing = if is_last {
-            f.comments.trailing_of_last_item(n)
-        } else {
-            next_comma(n)
-                .map(|comma| f.comments.trailing(&comma).to_vec())
-                .unwrap_or_default()
-        };
-        body.push(trailing_doc(&trailing, min));
+        body.push(item_end(n, is_last, f.style.trailing_comma_collection, f));
+    }
+    // Comments on their own line before the closing delimiter.
+    if let Some(close) = close.filter(|token| !f.comments.leading(token).is_empty()) {
+        body.push(dangling_inner(node, close.kind(), f));
     }
     group_break(concat([
         text(lhs),
@@ -684,6 +672,30 @@ fn format_paren_source_layout(
         hard_line(),
         text(rhs),
     ]))
+}
+
+fn is_named_initializer(items: &[tctidy_syntax::SyntaxNode]) -> bool {
+    !items.is_empty()
+        && items
+            .iter()
+            .all(|item| NamedArg::cast(item.clone()).is_some())
+}
+
+/// Whether an initializer has more items than its style limit, so that it takes
+/// one line per item however the source wrote it.
+fn exceeds_inline_limit(node: &tctidy_syntax::SyntaxNode, f: &FormatContext) -> bool {
+    let items: Vec<_> = node.children().collect();
+    if is_named_initializer(&items) {
+        return items.len() > usize::from(f.style.struct_initializer_max_inline);
+    }
+    let max_inline = usize::from(f.style.array_initializer_max_inline);
+    max_inline > 0 && items.len() > max_inline && token_of(node, SyntaxKind::L_BRACK).is_some()
+}
+
+/// Whether an initializer is printed on several lines, because the source wrote
+/// it so or because it exceeds its limit.
+pub(crate) fn initializer_breaks(node: &tctidy_syntax::SyntaxNode, f: &FormatContext) -> bool {
+    paren_is_multiline(node) || exceeds_inline_limit(node, f)
 }
 
 /// A multiline structure or array initializer with its first item beside the
@@ -726,35 +738,27 @@ fn hanging_named_initializer(
         }
         body.push(item_doc(item, name_col, f));
         let is_last = index + 1 == items.len();
-        if !is_last || f.emit_trailing_sep(f.style.trailing_comma_collection) {
-            body.push(text(","));
-        }
-        let trailing = if is_last {
-            f.comments.trailing_of_last_item(item)
-        } else {
-            next_comma(item)
-                .map(|comma| f.comments.trailing(&comma).to_vec())
-                .unwrap_or_default()
-        };
+        body.push(item_end(
+            item,
+            is_last,
+            f.style.trailing_comma_collection,
+            f,
+        ));
         previous_comment_moved = false;
-        {
-            let trailing = trailing.as_slice();
-            body.push(trailing_doc(trailing, min));
-            if trailing.is_empty() {
-                if let Some(next) = items.get(index + 1) {
-                    let leading = f.comments.leading_of(next);
-                    // An isolated comment immediately after a field comma
-                    // annotates that field. Blank lines or stacked comments
-                    // keep their source placement above the next field.
-                    if leading.len() == 1
-                        && leading[0].blank_before == 0
-                        && leading[0].piece.text.starts_with("//")
-                        && f.comments.blanks_before_of(next) == 0
-                    {
-                        body.push(trailing_doc(std::slice::from_ref(&leading[0].piece), min));
-                        previous_comment_moved = true;
-                    }
-                }
+        let commented = !f.comments.trailing_of(item).is_empty()
+            || next_comma(item).is_some_and(|comma| !f.comments.trailing(&comma).is_empty());
+        if let Some(next) = items.get(index + 1).filter(|_| !commented) {
+            let leading = f.comments.leading_of(next);
+            // An isolated comment immediately after a field comma annotates that
+            // field. Blank lines or stacked comments keep their source placement
+            // above the next field.
+            if leading.len() == 1
+                && leading[0].blank_before == 0
+                && leading[0].piece.is_line_comment()
+                && f.comments.blanks_before_of(next) == 0
+            {
+                body.push(trailing_doc(std::slice::from_ref(&leading[0].piece), min));
+                previous_comment_moved = true;
             }
         }
     }
@@ -776,7 +780,7 @@ fn hanging_named_initializer(
 /// enclosing construct, not to the paren's own layout. Counting it would break
 /// the paren on the first pass and then break one more nested paren on every
 /// subsequent pass, a non-idempotence bug.
-pub(crate) fn paren_is_multiline(node: &tctidy_syntax::SyntaxNode) -> bool {
+fn paren_is_multiline(node: &tctidy_syntax::SyntaxNode) -> bool {
     let mut inside = false;
     for tok in node.children_with_tokens().filter_map(|e| e.into_token()) {
         match tok.kind() {
@@ -817,7 +821,7 @@ fn format_call_args(callee: Doc, al: &tctidy_syntax::SyntaxNode, f: &FormatConte
 /// source-layout path below.
 pub(crate) fn format_arg_list(al: &tctidy_syntax::SyntaxNode, f: &FormatContext) -> Doc {
     if requires_source_layout(al, f) {
-        return format_arg_list_source_layout(al, f);
+        return concat([f.gap_before(al, ""), format_arg_list_source_layout(al, f)]);
     }
 
     let args: Vec<_> = al.children().collect();
@@ -920,35 +924,14 @@ fn format_arg_list_source_layout(al: &tctidy_syntax::SyntaxNode, f: &FormatConte
         .children_with_tokens()
         .filter_map(|e| e.into_token())
         .find(|t| matches!(t.kind(), SyntaxKind::L_PAREN | SyntaxKind::L_BRACK));
-    if !al.text().to_string().contains('\n') {
-        // A single-line list stays flat, but any inline block comment (after the
-        // `(` or trailing an argument) is kept in place, it can only be a block
-        // comment here, so it is safe to emit verbatim inline.
-        let mut out = vec![text("(")];
-        if let (Some(open), Some(first)) = (&open, args.first()) {
-            out.push(gap_to_node(open, first, f, f.paren_pad()).0);
-        }
-        for (i, a) in args.iter().enumerate() {
-            if i > 0 {
-                out.push(text(","));
-                let gap = next_comma(&args[i - 1])
-                    .map(|comma| gap_to_node(&comma, a, f, " ").0)
-                    .unwrap_or_else(|| text(" "));
-                out.push(gap);
-            }
-            out.push(call_arg(a, NamePad::Column(0), f));
-            if let Some(tok) = last_sig_token(a) {
-                for p in f.comments.trailing(&tok) {
-                    out.push(text(" "));
-                    out.push(verbatim(&p.text));
-                }
-            }
-        }
-        if !args.is_empty() {
-            out.push(text(f.paren_pad()));
-        }
-        out.push(text(")"));
-        return concat(out);
+    let close = token_of(al, SyntaxKind::R_PAREN);
+    if !list_is_multiline(al, &args, close.as_ref(), f) {
+        // A single-line list stays flat, its inline comments kept in place. An
+        // argument that breaks aligns inside the parenthesis.
+        let list = flat_list(&args, close, f.paren_pad(), f, |arg| {
+            call_arg(arg, NamePad::Column(0), f)
+        });
+        return concat([text("("), align_current(list), text(")")]);
     }
     let name_col = args
         .iter()
@@ -957,7 +940,6 @@ fn format_arg_list_source_layout(al: &tctidy_syntax::SyntaxNode, f: &FormatConte
         .map(|t| t.text().chars().count())
         .max()
         .unwrap_or(0);
-    let min = f.style.trailing_comment_min_spaces as usize;
     let (open_gap, open_breaks) = match (&open, args.first()) {
         (Some(open), Some(first)) => gap_to_node(open, first, f, ""),
         _ => (nil(), false),
@@ -975,28 +957,17 @@ fn format_arg_list_source_layout(al: &tctidy_syntax::SyntaxNode, f: &FormatConte
             inner.push(leading_doc(lead, f.style.blank_lines_max));
         }
         inner.push(call_arg(a, NamePad::Column(name_col), f));
-        let is_last = i + 1 == args.len();
-        if !is_last || f.emit_trailing_sep(f.style.trailing_comma_collection) {
-            inner.push(text(","));
-        }
-        // A trailing comment on the argument line binds to the comma (or, for the
-        // last argument, the argument's last token).
-        let trailing = if is_last {
-            f.comments.trailing_of_last_item(a)
-        } else {
-            next_comma(a)
-                .map(|comma| f.comments.trailing(&comma).to_vec())
-                .unwrap_or_default()
-        };
-        inner.push(trailing_doc(&trailing, min));
-        // A comment after an emitted trailing comma keeps the `)` on the next
-        // line: next to it, the comment would be flushed past the `)` and the
-        // next pass would lay the list out without it (not idempotent).
-        let close_on_own_line = is_last
-            && !trailing.is_empty()
-            && f.emit_trailing_sep(f.style.trailing_comma_collection);
-        if !is_last || close_on_own_line {
+        if i + 1 < args.len() {
+            inner.push(item_end(a, false, f.style.trailing_comma_collection, f));
             inner.push(hard_line());
+            continue;
+        }
+        let trailing_comma = f.emit_trailing_sep(f.style.trailing_comma_collection);
+        inner.push(list_end(a, close.as_ref(), trailing_comma, "", f));
+    }
+    if args.is_empty() {
+        if let Some(close) = &close {
+            inner.push(f.gap(close, ""));
         }
     }
     concat([
@@ -1006,18 +977,162 @@ fn format_arg_list_source_layout(al: &tctidy_syntax::SyntaxNode, f: &FormatConte
     ])
 }
 
-/// The `COMMA` token immediately following `node` among its siblings.
-fn next_comma(node: &tctidy_syntax::SyntaxNode) -> Option<SyntaxToken> {
-    let mut cur = node.next_sibling_or_token();
-    while let Some(el) = cur {
-        match el.as_token() {
-            Some(t) if t.kind() == SyntaxKind::COMMA => return Some(t.clone()),
-            Some(t) if t.kind().is_trivia() => {}
-            _ => return None,
-        }
-        cur = el.next_sibling_or_token();
+/// Whether the source writes the argument list on several lines, as seen from what
+/// the output keeps, so that the second pass makes the same choice:
+/// - a `//` comment anywhere;
+/// - an operator chain that follows its source lines;
+/// - with several arguments, a line that starts at one of them, at a comma or at
+///   the closing delimiter;
+/// - with one argument, a line that the comments around it keep.
+///
+/// A nested call on several lines does not count: the first pass may have broken it.
+fn list_is_multiline(
+    list: &tctidy_syntax::SyntaxNode,
+    args: &[tctidy_syntax::SyntaxNode],
+    close: Option<&SyntaxToken>,
+    f: &FormatContext,
+) -> bool {
+    let chain_breaks = |arg: &tctidy_syntax::SyntaxNode| {
+        let value = match NamedArg::cast(arg.clone()) {
+            Some(named) => named.value(),
+            None => arg.children().find_map(Expr::cast),
+        };
+        matches!(value, Some(Expr::Bin(chain))
+            if requires_source_layout(chain.syntax(), f) && bin_chain_breaks(&chain))
+    };
+    if args.iter().any(chain_breaks)
+        || list
+            .descendants_with_tokens()
+            .any(|element| element.kind() == SyntaxKind::LINE_COMMENT)
+    {
+        return true;
     }
-    None
+    let mut starts = args.iter().filter_map(first_sig_token);
+    if let [arg] = args {
+        let (same_line, own_line) = f.comments.after_last_item(arg);
+        return starts.any(|first| token_after_newline(&first) && f.is_commented(&first))
+            || !own_line.is_empty()
+            || close.is_some_and(|close| {
+                !f.comments.leading(close).is_empty()
+                    || token_after_newline(close)
+                        && !same_line.is_empty()
+                        && f.emit_trailing_sep(f.style.trailing_comma_collection)
+            });
+    }
+    starts
+        .chain(args.iter().filter_map(next_comma))
+        .chain(close.cloned())
+        .any(|token| token_after_newline(&token))
+}
+
+/// What ends an item of a list printed one item per line: its comments and its
+/// comma. A comment between the item and the comma stays there, except a `//`
+/// comment, which ends the line after the comma. The last item takes a comma
+/// only under the `trailing_sep` policy.
+pub(crate) fn item_end(
+    item: &tctidy_syntax::SyntaxNode,
+    is_last: bool,
+    trailing_sep: TrailingSeparator,
+    f: &FormatContext,
+) -> Doc {
+    let min = f.style.trailing_comment_min_spaces as usize;
+    if is_last {
+        let comma = if f.emit_trailing_sep(trailing_sep) {
+            text(",")
+        } else {
+            nil()
+        };
+        let (same_line, own_line) = f.comments.after_last_item(item);
+        let own_line = own_line
+            .iter()
+            .map(|lp| concat([hard_line(), verbatim(&lp.piece.text)]));
+        return concat([comma, trailing_doc(&same_line, min), concat(own_line)]);
+    }
+    let Some(comma) = next_comma(item) else {
+        return text(",");
+    };
+    let before = f.comments.trailing_of(item);
+    let after = f.comments.trailing(&comma);
+    // Two `//` comments cannot share the end of the line.
+    let collides = before.iter().any(Piece::is_line_comment) && !after.is_empty();
+    let gap = if collides || !f.comments.leading(&comma).is_empty() {
+        f.gap(&comma, "")
+    } else {
+        trailing_in_place(before, min)
+    };
+    concat([gap, text(","), trailing_doc(after, min)])
+}
+
+/// Items on one line, separated by commas, with the comments around each comma.
+pub(crate) fn comma_list(
+    items: &[tctidy_syntax::SyntaxNode],
+    f: &FormatContext,
+    render: impl Fn(&tctidy_syntax::SyntaxNode) -> Doc,
+) -> Doc {
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            if let Some(comma) = next_comma(&items[i - 1]) {
+                out.push(f.gap(&comma, ""));
+            }
+            out.push(text(","));
+            out.push(f.gap_before(item, " "));
+        }
+        out.push(render(item));
+    }
+    concat(out)
+}
+
+/// [`comma_list`] with the comments and the `pad` just inside its delimiters.
+fn flat_list(
+    items: &[tctidy_syntax::SyntaxNode],
+    close: Option<SyntaxToken>,
+    pad: &str,
+    f: &FormatContext,
+    render: impl Fn(&tctidy_syntax::SyntaxNode) -> Doc,
+) -> Doc {
+    let (Some(first), Some(last)) = (items.first(), items.last()) else {
+        return close.map_or_else(nil, |close| f.gap(&close, ""));
+    };
+    concat([
+        f.gap_before(first, pad),
+        comma_list(items, f, render),
+        list_end(last, close.as_ref(), false, pad, f),
+    ])
+}
+
+/// What stands between the last item of a list and its closing delimiter: the
+/// trailing comma if the style wants one, the comments, else the `pad`.
+///
+/// A `//` comment keeps the delimiter on the next line, and so does any comment
+/// after an emitted comma: next to it, the comment would be flushed past the
+/// delimiter, and the next pass would lay the list out without it.
+fn list_end(
+    last: &tctidy_syntax::SyntaxNode,
+    close: Option<&SyntaxToken>,
+    trailing_comma: bool,
+    pad: &str,
+    f: &FormatContext,
+) -> Doc {
+    let min = f.style.trailing_comment_min_spaces as usize;
+    let (same_line, mut own_line) = f.comments.after_last_item(last);
+    if let Some(close) = close {
+        own_line.extend_from_slice(f.comments.leading(close));
+    }
+    let comments = if trailing_comma {
+        concat([text(","), trailing_doc(&same_line, min)])
+    } else {
+        trailing_in_place(&same_line, min)
+    };
+    let close_on_next_line = !own_line.is_empty()
+        || same_line.iter().any(Piece::is_line_comment)
+        || trailing_comma && !same_line.is_empty();
+    let end = if close_on_next_line {
+        concat([hard_line(), leading_doc(&own_line, f.style.blank_lines_max)])
+    } else {
+        text(pad)
+    };
+    concat([comments, end])
 }
 
 fn gap_to_node(
@@ -1079,12 +1194,20 @@ fn named_arg_doc(arg: &NamedArg, pad: NamePad, f: &FormatContext) -> Doc {
     };
     let assign = arg.assign_token();
     let value = arg.value();
+    // A comment can put the operator on its own line: nothing to align then.
+    let operator_leads_line = assign
+        .as_ref()
+        .is_some_and(|token| f.is_commented(token) && token_after_newline(token));
+    let pad = if operator_leads_line { nil() } else { pad };
     let operator = match assign.as_ref() {
-        Some(token) if token.kind() == SyntaxKind::ARROW => " =>",
-        _ => " :=",
+        Some(token) if token.kind() == SyntaxKind::ARROW => "=>",
+        _ => ":=",
     };
+    let operator_gap = assign
+        .as_ref()
+        .map_or_else(|| text(" "), |token| f.gap(token, " "));
 
-    let mut parts = vec![text(name), pad, text(operator)];
+    let mut parts = vec![text(name), pad, operator_gap, text(operator)];
     if let Some(value) = value {
         let gap = match (assign.as_ref(), first_sig_token(value.syntax())) {
             (Some(previous), Some(next)) => {

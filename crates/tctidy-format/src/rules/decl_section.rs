@@ -11,17 +11,19 @@
 use tctidy_pretty::prelude::*;
 use tctidy_pretty::{print, LineEnding};
 use tctidy_syntax::ast::{
-    ArrayType, AstNode, EnumType, EnumVariant, Expr, GenericArgs, NamedArg, PointerType,
-    ReferenceType, StructType, Type, TypeDecl, TypeRef, UnionType, VarBlock, VarDecl,
+    AstNode, AtClause, EnumType, EnumVariant, Expr, GenericArgs, InitExpr, NamedArg, StructType,
+    Type, TypeDecl, TypeRef, UnionType, VarBlock, VarDecl,
 };
-use tctidy_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use tctidy_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use crate::context::FormatContext;
 use crate::keyword::apply_keyword_case;
-use crate::rules::expr::format_expr;
+use crate::rules::expr::{comma_list, format_expr, initializer_breaks, item_end};
+use crate::rules::stmt::header_trailing;
 use crate::style::ColonAlignment;
 use crate::trivia::{
-    first_sig_token, gap_doc, last_sig_token, leading_doc, token_after_newline, trailing_doc,
+    first_sig_token, gap_doc, last_sig_token, leading_doc, next_comma, prev_sig_token,
+    token_after_newline, token_of, trailing_doc, trailing_in_place, Piece,
 };
 use crate::verbatim::verbatim;
 
@@ -117,7 +119,6 @@ fn format_access_modifier(node: &SyntaxNode, f: &FormatContext) -> Doc {
 /// A POU header line: `KEYWORD [access]* Name [EXTENDS …] [IMPLEMENTS …] [: type]`,
 /// all on one line, keywords cased, identifiers verbatim.
 fn format_pou_header(node: &SyntaxNode, f: &FormatContext) -> Doc {
-    use tctidy_syntax::SyntaxElement;
     let mut parts = Vec::new();
     let mut multiline = false;
     for elem in node.children_with_tokens() {
@@ -128,11 +129,12 @@ fn format_pou_header(node: &SyntaxNode, f: &FormatContext) -> Doc {
                 }
                 // The optional terminating `;` attaches with no leading space.
                 if t.kind() == SyntaxKind::SEMICOLON {
+                    parts.push(f.gap(&t, ""));
                     parts.push(text(";"));
                     continue;
                 }
                 if !parts.is_empty() {
-                    parts.push(text(" "));
+                    parts.push(indent(f.gap(&t, " ")));
                 }
                 parts.push(type_token(&t, f));
             }
@@ -146,6 +148,7 @@ fn format_pou_header(node: &SyntaxNode, f: &FormatContext) -> Doc {
                             f.space_after_colon(),
                             f,
                         );
+                        parts.push(indent(f.gap_before(&n, "")));
                         parts.push(f.colon_token(true));
                         let value =
                             concat([gap, ty.as_ref().map_or_else(nil, |ty| format_type(ty, f))]);
@@ -153,11 +156,7 @@ fn format_pou_header(node: &SyntaxNode, f: &FormatContext) -> Doc {
                     }
                 }
                 SyntaxKind::VAR_BLOCK => {
-                    parts.push(hard_line());
-                    parts.push(leading_doc(
-                        f.comments.leading_of(&n),
-                        f.style.blank_lines_max,
-                    ));
+                    parts.push(own_line_before(&n, f));
                     parts.push(
                         VarBlock::cast(n.clone())
                             .map(|block| format_var_block(&block, f))
@@ -167,13 +166,9 @@ fn format_pou_header(node: &SyntaxNode, f: &FormatContext) -> Doc {
                 }
                 SyntaxKind::EXTENDS_CLAUSE | SyntaxKind::IMPLEMENTS_CLAUSE => {
                     if multiline {
-                        parts.push(hard_line());
-                        parts.push(leading_doc(
-                            f.comments.leading_of(&n),
-                            f.style.blank_lines_max,
-                        ));
+                        parts.push(own_line_before(&n, f));
                     } else {
-                        parts.push(text(" "));
+                        parts.push(indent(f.gap_before(&n, " ")));
                     }
                     parts.push(format_clause(&n, f));
                 }
@@ -197,10 +192,24 @@ fn format_pou_header(node: &SyntaxNode, f: &FormatContext) -> Doc {
     concat(parts)
 }
 
-/// An `EXTENDS`/`IMPLEMENTS` clause: keyword + space-separated (dotted) type list.
-fn format_clause(node: &SyntaxNode, f: &FormatContext) -> Doc {
-    use tctidy_syntax::SyntaxElement;
+/// The line break before a header part on its own line, with the comments on both
+/// sides of it. A `VAR_GENERIC` block has already printed those after `END_VAR`.
+fn own_line_before(node: &SyntaxNode, f: &FormatContext) -> Doc {
+    let trailing = first_sig_token(node)
+        .and_then(|first| prev_sig_token(&first))
+        .filter(|previous| previous.kind() != SyntaxKind::END_VAR_KW)
+        .map_or_else(nil, |previous| trailing_after(&previous, f));
+    concat([
+        trailing,
+        hard_line(),
+        leading_doc(f.comments.leading_of(node), f.style.blank_lines_max),
+    ])
+}
 
+/// An `EXTENDS`/`IMPLEMENTS` clause: keyword + comma-separated (dotted) type list.
+/// It stays on one line, except that a list the source breaks after a comma keeps
+/// its lines, indented.
+fn format_clause(node: &SyntaxNode, f: &FormatContext) -> Doc {
     let mut parts = Vec::new();
     let mut previous: Option<SyntaxToken> = None;
     for element in node.children_with_tokens() {
@@ -233,22 +242,17 @@ fn format_clause(node: &SyntaxNode, f: &FormatContext) -> Doc {
                 (SyntaxKind::COMMA | SyntaxKind::EXTENDS_KW | SyntaxKind::IMPLEMENTS_KW, _) => " ",
                 _ => "",
             };
-            parts.push(
-                gap_doc(
-                    previous,
-                    &first,
-                    f.comments,
-                    f.style.trailing_comment_min_spaces as usize,
-                    f.style.blank_lines_max,
-                    default,
-                )
-                .0,
-            );
+            let next_line = previous.kind() == SyntaxKind::COMMA && token_after_newline(&first);
+            parts.push(if next_line && !f.is_commented(&first) {
+                hard_line()
+            } else {
+                f.gap(&first, default)
+            });
         }
         parts.push(doc);
         previous = Some(last);
     }
-    concat(parts)
+    indent(concat(parts))
 }
 
 // ---- VAR blocks ----
@@ -258,11 +262,8 @@ fn format_var_block(block: &VarBlock, f: &FormatContext) -> Doc {
     // Header: the section keyword plus any qualifiers, all on one line.
     let header = header_keywords(node, f);
     let body = format_members(block.decls().collect(), node, SyntaxKind::END_VAR_KW, f);
-    let semicolon = if has_token(node, SyntaxKind::SEMICOLON) {
-        text(";")
-    } else {
-        nil()
-    };
+    let semicolon = token_of(node, SyntaxKind::SEMICOLON)
+        .map_or_else(nil, |semi| concat([f.gap(&semi, ""), text(";")]));
     let end = concat([
         f.kw("END_VAR"),
         semicolon,
@@ -275,10 +276,10 @@ fn format_var_block(block: &VarBlock, f: &FormatContext) -> Doc {
 }
 
 /// The leading keyword tokens of a block header (e.g. `VAR_GLOBAL CONSTANT`),
-/// cased and space-separated, stopping at the first declaration.
+/// cased and space-separated, stopping at the first declaration. A comment after
+/// the last one stays on the header line.
 fn header_keywords(node: &SyntaxNode, f: &FormatContext) -> Doc {
-    let mut parts = Vec::new();
-    for tok in node
+    let keywords: Vec<SyntaxToken> = node
         .children_with_tokens()
         // Stop at the first declaration node or at `END_VAR` (so an empty block
         // does not swallow its terminator into the header line).
@@ -288,16 +289,27 @@ fn header_keywords(node: &SyntaxNode, f: &FormatContext) -> Doc {
                     .is_none_or(|t| t.kind() != SyntaxKind::END_VAR_KW)
         })
         .filter_map(|e| e.into_token())
-    {
-        if tok.kind().is_trivia() {
-            continue;
+        .filter(|t| !t.kind().is_trivia())
+        .collect();
+    let mut parts = Vec::new();
+    for (i, keyword) in keywords.iter().enumerate() {
+        if i > 0 {
+            parts.push(indent(f.gap(keyword, " ")));
         }
-        if !parts.is_empty() {
-            parts.push(text(" "));
-        }
-        parts.push(f.kw(tok.text()));
+        parts.push(f.kw(keyword.text()));
+    }
+    if let Some(last) = keywords.last() {
+        parts.push(trailing_after(last, f));
     }
     concat(parts)
+}
+
+/// The comments on the rest of the line after `tok`, which ends it.
+fn trailing_after(tok: &SyntaxToken, f: &FormatContext) -> Doc {
+    trailing_doc(
+        f.comments.trailing(tok),
+        f.style.trailing_comment_min_spaces as usize,
+    )
 }
 
 /// Lower a list of declarations (var block members or struct/union members) into
@@ -397,23 +409,23 @@ fn decl_entry(
 /// init-bearing members (0 when not aligned).
 fn decl_line(decl: &VarDecl, col: (usize, usize), assign_col: usize, f: &FormatContext) -> Doc {
     let (name_col, colon_col) = col;
-    let mut pre = names_text(decl);
+    let at = decl.at_clause();
+    let mut names = names_text(decl);
+    let mut width = display_width(&names);
     if let Some(addr) = at_text(decl) {
         // Pad the name to align `AT` across the group's located variables.
-        pre = pad_to(&pre, name_col);
-        pre.push(' ');
-        pre.push_str(&apply_keyword_case("AT", f.style.keyword_case));
-        pre.push(' ');
-        pre.push_str(&addr);
+        names = pad_to(&names, name_col);
+        width = display_width(&names) + 4 + display_width(&addr);
     }
-    let pad = colon_col.saturating_sub(display_width(&pre));
-    let prefix = concat([text(pre.clone()), text(" ".repeat(pad))]);
+    let pre = concat([
+        text(names),
+        at.as_ref().map_or_else(nil, |at| at_doc(at, f)),
+    ]);
+    let pad = text(" ".repeat(colon_col.saturating_sub(width)));
     let ty = decl.ty();
     let tw = ty.as_ref().map_or(0, |t| type_width(t, f));
     let init = decl.init();
-    let init_doc = init
-        .as_ref()
-        .map(|i| join(text(", "), i.exprs().map(|e| format_expr(&e, f))));
+    let init_doc = init.as_ref().map(|init| init_values(init, f));
     let type_doc = {
         let base = ty.as_ref().map(|t| format_type(t, f)).unwrap_or_else(nil);
         // A function-block instance's default arguments: `x : FB_T(a := 1, …)`.
@@ -428,25 +440,38 @@ fn decl_line(decl: &VarDecl, col: (usize, usize), assign_col: usize, f: &FormatC
     };
     let assign_pad = init.as_ref().map_or(0, |_| assign_col.saturating_sub(tw));
 
+    // Comments on their own line before the `:` (it is then on its own line too).
+    let colon_leading = decl.colon().map_or_else(nil, |colon| {
+        leading_doc(f.comments.leading(&colon), f.style.blank_lines_max)
+    });
+
     // A comment inside the name list is preserved in place. Block comments
     // stay inline; a line comment forces the names one per line and the `:` onto
     // the next line. Such a member is not colon-aligned and is isolated from its
     // neighbours' alignment group.
     if name_list_comments(decl, f) {
         let (names, last_is_line) = names_with_comments(decl, f);
-        let colon_starts_line = last_is_line || colon_on_new_line(decl);
+        let colon_starts_line = last_is_line && at.is_none() || colon_on_new_line(decl);
         let mut head = vec![names];
-        if let Some(addr) = at_text(decl) {
-            head.push(text(" "));
-            head.push(text(apply_keyword_case("AT", f.style.keyword_case)));
-            head.push(text(" "));
-            head.push(text(addr));
+        if let Some(at) = &at {
+            let leading = f.comments.leading_of(at.syntax());
+            if last_is_line || !leading.is_empty() {
+                head.push(indent(concat([
+                    hard_line(),
+                    leading_doc(leading, f.style.blank_lines_max),
+                    at_keyword(f),
+                ])));
+            } else {
+                head.push(text(" "));
+                head.push(at_keyword(f));
+            }
+            head.push(at_address(at, f));
         }
         let tail = var_decl_tail(decl, type_doc, init_doc, assign_pad, !colon_starts_line, f);
         // A source `:` on its own line, or a line comment ending the names, puts
         // the tail on the next (indented) line; otherwise it stays inline.
         if colon_starts_line {
-            head.push(indent(concat([hard_line(), tail])));
+            head.push(indent(concat([hard_line(), colon_leading, tail])));
         } else {
             head.push(tail);
         }
@@ -457,11 +482,12 @@ fn decl_line(decl: &VarDecl, col: (usize, usize), assign_col: usize, f: &FormatC
     // moves to the next line at one extra indent. The member is not colon-aligned.
     if colon_on_new_line(decl) {
         let tail = var_decl_tail(decl, type_doc, init_doc, assign_pad, false, f);
-        return concat([text(pre), indent(concat([hard_line(), tail]))]);
+        return concat([pre, indent(concat([hard_line(), colon_leading, tail]))]);
     }
 
     concat([
-        prefix,
+        pre,
+        pad,
         var_decl_tail(decl, type_doc, init_doc, assign_pad, true, f),
     ])
 }
@@ -502,10 +528,13 @@ fn var_decl_tail(
         );
         let value = concat([value_gap, init_doc]);
         let value_multiline = first.as_ref().is_some_and(|expr| {
-            matches!(expr, Expr::Paren(_)) && crate::rules::expr::paren_is_multiline(expr.syntax())
+            matches!(expr, Expr::Paren(_)) && initializer_breaks(expr.syntax(), f)
         });
-        parts.push(text(" ".repeat(assign_pad)));
-        parts.push(f.assign_op_token(true));
+        // A comment before the `:=` takes the place of its alignment.
+        if !init.assign_token().is_some_and(|t| f.is_commented(&t)) {
+            parts.push(text(" ".repeat(assign_pad)));
+        }
+        parts.push(assign_op_doc(init, f));
         parts.push(if value_breaks && !value_multiline {
             indent(value)
         } else {
@@ -513,25 +542,13 @@ fn var_decl_tail(
         });
     }
 
-    if init.is_none() {
-        if let (Some(ty), Some(semicolon)) = (ty.as_ref(), decl.semicolon()) {
-            if let Some(last) = last_sig_token(ty.syntax()) {
-                let has_inline_comment = !f.comments.trailing(&last).is_empty();
-                if has_inline_comment || token_after_newline(&semicolon) {
-                    parts.push(
-                        gap_doc(
-                            &last,
-                            &semicolon,
-                            f.comments,
-                            f.style.trailing_comment_min_spaces as usize,
-                            f.style.blank_lines_max,
-                            if has_inline_comment { " " } else { "" },
-                        )
-                        .0,
-                    );
-                }
-            }
-        }
+    if let Some(semicolon) = decl.semicolon() {
+        // Without an initializer, a `;` on its own line stays there.
+        parts.push(if init.is_none() {
+            gap_or_break(&semicolon, f)
+        } else {
+            f.gap(&semicolon, "")
+        });
     }
     parts.push(text(";"));
     parts.push(trailing_doc(
@@ -539,6 +556,31 @@ fn var_decl_tail(
         f.style.trailing_comment_min_spaces as usize,
     ));
     concat(parts)
+}
+
+/// The comments before `tok`, or the source line break when it starts a line.
+fn gap_or_break(tok: &SyntaxToken, f: &FormatContext) -> Doc {
+    if token_after_newline(tok) && !f.is_commented(tok) {
+        hard_line()
+    } else {
+        f.gap(tok, "")
+    }
+}
+
+/// An initializer's `:=`, with the space or the comments before it.
+fn assign_op_doc(init: &InitExpr, f: &FormatContext) -> Doc {
+    concat([
+        indent(f.gap_before(init.syntax(), f.space_after_assign())),
+        f.assign_op_token(false),
+    ])
+}
+
+/// An initializer's value; several for an array of structures (`(..), (..)`).
+fn init_values(init: &InitExpr, f: &FormatContext) -> Doc {
+    let values: Vec<SyntaxNode> = init.exprs().map(|e| e.syntax().clone()).collect();
+    comma_list(&values, f, |value| {
+        Expr::cast(value.clone()).map_or_else(nil, |e| format_expr(&e, f))
+    })
 }
 
 /// The comma-separated names of a declaration (left of `AT`/`:`).
@@ -560,6 +602,29 @@ fn at_text(decl: &VarDecl) -> Option<String> {
     decl.at_clause()
         .and_then(|at| at.address())
         .map(|a| a.text().to_string())
+}
+
+/// ` AT %addr`, with the comments around each part.
+fn at_doc(at: &AtClause, f: &FormatContext) -> Doc {
+    concat([text(" "), at_keyword(f), at_address(at, f)])
+}
+
+fn at_keyword(f: &FormatContext) -> Doc {
+    text(apply_keyword_case("AT", f.style.keyword_case))
+}
+
+/// The address of an `AT` clause, with the comments before and after it.
+fn at_address(at: &AtClause, f: &FormatContext) -> Doc {
+    at.address().map_or_else(nil, |address| {
+        concat([
+            indent(f.gap(&address, " ")),
+            text(address.text().to_string()),
+            trailing_in_place(
+                f.comments.trailing(&address),
+                f.style.trailing_comment_min_spaces as usize,
+            ),
+        ])
+    })
 }
 
 /// The `,` token immediately following a name token (skipping trivia), if the
@@ -585,17 +650,17 @@ fn name_list_comments(decl: &VarDecl, f: &FormatContext) -> bool {
     let Some(nl) = decl.name_list() else {
         return false;
     };
-    nl.names().enumerate().any(|(i, name)| {
-        (i > 0 && !f.comments.leading(&name).is_empty())
-            || !f.comments.trailing(&name).is_empty()
-            || comma_after(&name).is_some_and(|c| !f.comments.trailing(&c).is_empty())
-    })
-}
-
-/// Whether a comment's verbatim text is a line comment (`//…`), it must end its
-/// line, so it forces a break; block comments and pragmas may stay inline.
-fn is_line_comment(text: &str) -> bool {
-    text.starts_with("//")
+    let before_at = decl
+        .at_clause()
+        .is_some_and(|at| !f.comments.leading_of(at.syntax()).is_empty());
+    before_at
+        || nl.names().enumerate().any(|(i, name)| {
+            (i > 0 && !f.comments.leading(&name).is_empty())
+                || !f.comments.trailing(&name).is_empty()
+                || comma_after(&name).is_some_and(|c| {
+                    !f.comments.leading(&c).is_empty() || !f.comments.trailing(&c).is_empty()
+                })
+        })
 }
 
 /// Render a comment-bearing name list, preserving every comment in place. Block
@@ -615,16 +680,9 @@ fn names_with_comments(decl: &VarDecl, f: &FormatContext) -> (Doc, bool) {
     // name per line; a list carrying only inline block comments stays flat.
     let explode = names.iter().enumerate().any(|(i, n)| {
         (i > 0 && !f.comments.leading(n).is_empty())
-            || f.comments
-                .trailing(n)
-                .iter()
-                .any(|p| is_line_comment(&p.text))
-            || comma_after(n).is_some_and(|c| {
-                f.comments
-                    .trailing(&c)
-                    .iter()
-                    .any(|p| is_line_comment(&p.text))
-            })
+            || f.comments.trailing(n).iter().any(|p| p.is_line_comment())
+            || comma_after(n)
+                .is_some_and(|c| f.comments.trailing(&c).iter().any(|p| p.is_line_comment()))
     });
     let mut parts = Vec::new();
     let mut last_is_line = false;
@@ -634,11 +692,21 @@ fn names_with_comments(decl: &VarDecl, f: &FormatContext) -> (Doc, bool) {
         }
         parts.push(text(name.text().to_string()));
         let is_last = i + 1 == names.len();
+        // The name's own trailing comments, then the following comma's, inline.
+        let mut trailing = f.comments.trailing(name).to_vec();
+        // A comma after comments on their own line stays below them, and so does a
+        // commented one after a `//` comment: the two cannot share a line.
+        let own_line_comma = comma_after(name).filter(|c| {
+            !f.comments.leading(c).is_empty()
+                || trailing.iter().any(Piece::is_line_comment) && !f.comments.trailing(c).is_empty()
+        });
+        if let Some(c) = own_line_comma {
+            parts.push(indent(f.gap(&c, "")));
+            trailing.clear();
+        }
         if !is_last {
             parts.push(text(","));
         }
-        // The name's own trailing comments, then the following comma's, inline.
-        let mut trailing = f.comments.trailing(name).to_vec();
         if let Some(c) = comma_after(name) {
             trailing.extend_from_slice(f.comments.trailing(&c));
         }
@@ -646,7 +714,7 @@ fn names_with_comments(decl: &VarDecl, f: &FormatContext) -> (Doc, bool) {
         for p in &trailing {
             parts.push(text(" "));
             parts.push(verbatim(&p.text));
-            ended_line = is_line_comment(&p.text);
+            ended_line = p.is_line_comment();
         }
         if is_last {
             last_is_line = ended_line;
@@ -784,40 +852,24 @@ fn type_width(ty: &Type, f: &FormatContext) -> usize {
 // ---- TYPE definitions ----
 
 fn format_type_decl(decl: &TypeDecl, f: &FormatContext) -> Doc {
-    let name = decl
-        .name()
-        .map(|t| text(t.text().to_string()))
-        .unwrap_or_else(nil);
-    let mut head = vec![f.kw("TYPE")];
-    // Access or abstract modifiers before the name (`TYPE INTERNAL E_Mode`).
-    for modifier in decl
-        .syntax()
-        .children_with_tokens()
-        .filter_map(|e| e.into_token())
-        .filter(|t| {
-            matches!(
-                t.kind(),
-                SyntaxKind::ABSTRACT_KW
-                    | SyntaxKind::FINAL_KW
-                    | SyntaxKind::PUBLIC_KW
-                    | SyntaxKind::PRIVATE_KW
-                    | SyntaxKind::PROTECTED_KW
-                    | SyntaxKind::INTERNAL_KW
-            )
-        })
-    {
-        head.push(text(" "));
-        head.push(f.kw(modifier.text()));
-    }
-    head.push(text(" "));
-    head.push(name);
-    if let Some(ext) = decl.extends() {
-        head.push(text(" "));
-        head.push(f.kw("EXTENDS"));
-        head.push(text(" "));
-        if let Some(n) = ext.name() {
-            head.push(text(n.text().to_string()));
+    // `TYPE [modifiers] Name [EXTENDS Base]`, up to the `:`.
+    let mut head = Vec::new();
+    for element in decl.syntax().children_with_tokens() {
+        let (gap, doc) = match element {
+            SyntaxElement::Token(t) if t.kind() == SyntaxKind::COLON => {
+                head.push(indent(f.gap(&t, "")));
+                break;
+            }
+            SyntaxElement::Token(t) if !t.kind().is_trivia() => (f.gap(&t, " "), type_token(&t, f)),
+            SyntaxElement::Node(n) if n.kind() == SyntaxKind::EXTENDS_CLAUSE => {
+                (f.gap_before(&n, " "), format_clause(&n, f))
+            }
+            _ => continue,
+        };
+        if !head.is_empty() {
+            head.push(indent(gap));
         }
+        head.push(doc);
     }
     let body = decl
         .type_def()
@@ -840,35 +892,36 @@ fn format_type_decl(decl: &TypeDecl, f: &FormatContext) -> Doc {
             f.space_after_assign(),
             f,
         );
-        let value = concat([
-            value_gap,
-            join(text(", "), init.exprs().map(|expr| format_expr(&expr, f))),
-        ]);
-        parts.push(f.assign_op_token(true));
+        let value = concat([value_gap, init_values(&init, f)]);
+        parts.push(assign_op_doc(&init, f));
         parts.push(if value_breaks { indent(value) } else { value });
     }
     // The `;` before `END_TYPE` is present for alias/subrange definitions but not
     // for struct/union/enum bodies, emit it only when the source had one. TwinCAT
     // also accepts one after `END_TYPE`; keep that one too.
-    let end_type = token_of(decl.syntax(), SyntaxKind::END_TYPE_KW).map(|t| t.text_range());
-    let semicolons: Vec<_> = decl
+    for token in decl
         .syntax()
         .children_with_tokens()
         .filter_map(|e| e.into_token())
-        .filter(|t| t.kind() == SyntaxKind::SEMICOLON)
-        .map(|t| t.text_range())
-        .collect();
-    let after_end: Vec<bool> = semicolons
-        .iter()
-        .map(|range| end_type.is_some_and(|end| range.start() >= end.end()))
-        .collect();
-    if after_end.contains(&false) {
-        parts.push(text(";"));
-    }
-    parts.push(hard_line());
-    parts.push(f.kw("END_TYPE"));
-    if after_end.contains(&true) {
-        parts.push(text(";"));
+    {
+        match token.kind() {
+            SyntaxKind::SEMICOLON => {
+                parts.push(f.gap(&token, ""));
+                parts.push(text(";"));
+            }
+            SyntaxKind::END_TYPE_KW => {
+                if let Some(previous) = prev_sig_token(&token) {
+                    parts.push(trailing_after(&previous, f));
+                }
+                parts.push(hard_line());
+                parts.push(leading_doc(
+                    f.comments.leading(&token),
+                    f.style.blank_lines_max,
+                ));
+                parts.push(f.kw("END_TYPE"));
+            }
+            _ => {}
+        }
     }
     parts.push(trailing_doc(
         f.comments.trailing_of(decl.syntax()),
@@ -882,11 +935,11 @@ fn format_type_decl(decl: &TypeDecl, f: &FormatContext) -> Doc {
 fn format_type(ty: &Type, f: &FormatContext) -> Doc {
     match ty {
         Type::Ref(t) => format_type_ref(t, f),
-        Type::String(t) => tokens_nospace(t.syntax(), f),
-        Type::Subrange(t) => tokens_nospace(t.syntax(), f),
-        Type::Array(t) => format_array(t, f),
-        Type::Pointer(t) => format_pointer(t, f),
-        Type::Reference(t) => format_reference(t, f),
+        Type::String(_)
+        | Type::Subrange(_)
+        | Type::Array(_)
+        | Type::Pointer(_)
+        | Type::Reference(_) => type_tokens(ty.syntax(), f),
         Type::Enum(t) => format_enum(t, f),
         Type::Struct(t) => format_struct(t, f),
         Type::Union(t) => format_union(t, f),
@@ -894,8 +947,6 @@ fn format_type(ty: &Type, f: &FormatContext) -> Doc {
 }
 
 fn format_type_ref(reference: &TypeRef, f: &FormatContext) -> Doc {
-    use tctidy_syntax::SyntaxElement;
-
     let mut parts = Vec::new();
     let mut previous: Option<SyntaxToken> = None;
     for element in reference.syntax().children_with_tokens() {
@@ -998,24 +1049,35 @@ fn format_generic_args(args: &GenericArgs, f: &FormatContext) -> Doc {
     concat(parts)
 }
 
-/// Render a type made only of names/keywords/punctuation and nested expressions
-/// with no inserted spaces: dotted names, `STRING(n)`, `UINT(0..10)`, subranges.
-fn tokens_nospace(node: &SyntaxNode, f: &FormatContext) -> Doc {
+/// Render a type made only of names, keywords, punctuation and nested types or
+/// expressions: `STRING(80)`, `(0..10)`, `ARRAY[0..1, *] OF INT`, `POINTER TO INT`.
+/// Only a comma, `TO` and `OF` take spaces.
+fn type_tokens(node: &SyntaxNode, f: &FormatContext) -> Doc {
     let mut parts = Vec::new();
     for elem in node.children_with_tokens() {
-        match elem {
-            tctidy_syntax::SyntaxElement::Token(t) => {
-                if t.kind().is_trivia() {
-                    continue;
-                }
-                parts.push(type_token(&t, f));
+        let (first, doc) = match elem {
+            SyntaxElement::Token(t) if t.kind().is_trivia() => continue,
+            SyntaxElement::Token(t) => (Some(t.clone()), type_token(&t, f)),
+            SyntaxElement::Node(n) => {
+                let doc = if let Some(e) = Expr::cast(n.clone()) {
+                    format_expr(&e, f)
+                } else if let Some(ty) = Type::cast(n.clone()) {
+                    format_type(&ty, f)
+                } else {
+                    type_tokens(&n, f) // the dimensions of an array
+                };
+                (first_sig_token(&n), doc)
             }
-            tctidy_syntax::SyntaxElement::Node(n) => {
-                if let Some(e) = tctidy_syntax::ast::Expr::cast(n) {
-                    parts.push(format_expr(&e, f));
-                }
-            }
+        };
+        // What precedes the first token is up to the caller.
+        if let (false, Some(first)) = (parts.is_empty(), first) {
+            let is_word = |kind| matches!(kind, SyntaxKind::TO_KW | SyntaxKind::OF_KW);
+            let spaced = is_word(first.kind())
+                || prev_sig_token(&first)
+                    .is_some_and(|t| is_word(t.kind()) || t.kind() == SyntaxKind::COMMA);
+            parts.push(indent(f.gap(&first, if spaced { " " } else { "" })));
         }
+        parts.push(doc);
     }
     concat(parts)
 }
@@ -1033,52 +1095,6 @@ fn type_token(tok: &tctidy_syntax::SyntaxToken, f: &FormatContext) -> Doc {
     }
 }
 
-fn format_array(t: &ArrayType, f: &FormatContext) -> Doc {
-    let dims = t
-        .dims()
-        .map(|d| {
-            join(
-                text(", "),
-                d.dims().map(|dim| {
-                    // A variable-length dimension (`ARRAY[*]`) has a `*` instead
-                    // of a `lo..hi` range, reproduce it as-is.
-                    if dim
-                        .syntax()
-                        .children_with_tokens()
-                        .filter_map(|e| e.into_token())
-                        .any(|t| t.kind() == SyntaxKind::STAR)
-                    {
-                        return text("*");
-                    }
-                    let lo = dim.lo().map(|e| format_expr(&e, f)).unwrap_or_else(nil);
-                    let hi = dim.hi().map(|e| format_expr(&e, f)).unwrap_or_else(nil);
-                    concat([lo, text(".."), hi])
-                }),
-            )
-        })
-        .unwrap_or_else(nil);
-    let elem = t.elem().map(|e| format_type(&e, f)).unwrap_or_else(nil);
-    concat([
-        f.kw("ARRAY"),
-        text("["),
-        dims,
-        text("] "),
-        f.kw("OF"),
-        text(" "),
-        elem,
-    ])
-}
-
-fn format_pointer(t: &PointerType, f: &FormatContext) -> Doc {
-    let inner = t.inner().map(|e| format_type(&e, f)).unwrap_or_else(nil);
-    concat([f.kw("POINTER"), text(" "), f.kw("TO"), text(" "), inner])
-}
-
-fn format_reference(t: &ReferenceType, f: &FormatContext) -> Doc {
-    let inner = t.inner().map(|e| format_type(&e, f)).unwrap_or_else(nil);
-    concat([f.kw("REFERENCE"), text(" "), f.kw("TO"), text(" "), inner])
-}
-
 fn format_struct(t: &StructType, f: &FormatContext) -> Doc {
     let body = format_members(
         t.members().collect(),
@@ -1088,6 +1104,7 @@ fn format_struct(t: &StructType, f: &FormatContext) -> Doc {
     );
     group_break(concat([
         f.kw("STRUCT"),
+        header_trailing(t.syntax(), SyntaxKind::STRUCT_KW, f),
         body,
         hard_line(),
         f.kw("END_STRUCT"),
@@ -1103,6 +1120,7 @@ fn format_union(t: &UnionType, f: &FormatContext) -> Doc {
     );
     group_break(concat([
         f.kw("UNION"),
+        header_trailing(t.syntax(), SyntaxKind::UNION_KW, f),
         body,
         hard_line(),
         f.kw("END_UNION"),
@@ -1114,7 +1132,6 @@ fn format_union(t: &UnionType, f: &FormatContext) -> Doc {
 /// none), followed by the optional base type. `:=` initializers are not aligned.
 fn format_enum(t: &EnumType, f: &FormatContext) -> Doc {
     let cap = f.style.blank_lines_max;
-    let min = f.style.trailing_comment_min_spaces as usize;
     let variants: Vec<EnumVariant> = t.variants().collect();
 
     // The `:=` is aligned per contiguous run of init-bearing variants; a run
@@ -1140,32 +1157,37 @@ fn format_enum(t: &EnumType, f: &FormatContext) -> Doc {
         body.push(variant_line(v, assign_cols[i], f));
 
         let is_last = i + 1 == variants.len();
-        if !is_last || f.emit_trailing_sep(f.style.trailing_comma_enum) {
-            // The separating comma is usually inline, but the source sometimes
-            // puts it on its own line (at the variant indent), preserve that.
-            if enum_comma_on_new_line(v) {
-                body.push(hard_line());
+        // The separating comma is usually inline, but the source sometimes puts
+        // it on its own line (at the variant indent), preserve that.
+        match next_comma(node).filter(|_| !is_last && enum_comma_on_new_line(v)) {
+            Some(comma) => {
+                body.push(gap_or_break(&comma, f));
                 body.push(text(","));
-            } else {
-                body.push(text(","));
+                body.push(trailing_after(&comma, f));
             }
+            None => body.push(item_end(node, is_last, f.style.trailing_comma_enum, f)),
         }
-        // The trailing comment sits after the comma (so it binds to the comma
-        // token), except on the last variant where it binds to the variant.
-        let trailing = if is_last {
-            f.comments.trailing_of_last_item(node)
-        } else {
-            next_comma(node)
-                .map(|comma| f.comments.trailing(&comma).to_vec())
-                .unwrap_or_default()
-        };
-        body.push(trailing_doc(&trailing, min));
     }
 
-    body.push(dangling_inner(t.syntax(), SyntaxKind::R_PAREN, f));
-    let mut parts = vec![text("("), indent(concat(body)), hard_line(), text(")")];
+    // Comments kept from a dropped trailing comma already end the body: a blank
+    // line below them would not be one before the closer on the next pass.
+    let ends_with_comment = variants
+        .last()
+        .is_some_and(|v| !f.comments.after_last_item(v.syntax()).1.is_empty());
+    let close_has_comment = token_of(t.syntax(), SyntaxKind::R_PAREN)
+        .is_some_and(|close| !f.comments.leading(&close).is_empty());
+    if close_has_comment || !ends_with_comment {
+        body.push(dangling_inner(t.syntax(), SyntaxKind::R_PAREN, f));
+    }
+    let mut parts = vec![
+        text("("),
+        header_trailing(t.syntax(), SyntaxKind::L_PAREN, f),
+        indent(concat(body)),
+        hard_line(),
+        text(")"),
+    ];
     if let Some(base) = t.base() {
-        parts.push(text(" "));
+        parts.push(indent(f.gap_before(base.syntax(), " ")));
         parts.push(format_type(&base, f));
     }
     group_break(concat(parts))
@@ -1268,7 +1290,7 @@ fn variant_line(v: &EnumVariant, assign_col: usize, f: &FormatContext) -> Doc {
     let Some(init) = v.init() else {
         return text(name);
     };
-    let value = join(text(", "), init.exprs().map(|e| format_expr(&e, f)));
+    let value = init_values(&init, f);
     let first = init.exprs().next();
     let (value_gap, value_breaks) = gap_after_token(
         init.assign_token().as_ref(),
@@ -1282,9 +1304,12 @@ fn variant_line(v: &EnumVariant, assign_col: usize, f: &FormatContext) -> Doc {
     // extra indent. Not aligned.
     if enum_assign_on_new_line(v) {
         let value = if value_breaks { indent(value) } else { value };
+        let assign_break = init
+            .assign_token()
+            .map_or_else(hard_line, |assign| gap_or_break(&assign, f));
         return concat([
             text(name),
-            indent(concat([hard_line(), f.assign_op_token(false), value])),
+            indent(concat([assign_break, f.assign_op_token(false), value])),
         ]);
     }
 
@@ -1292,24 +1317,9 @@ fn variant_line(v: &EnumVariant, assign_col: usize, f: &FormatContext) -> Doc {
     concat([
         text(name),
         text(" ".repeat(pad)),
-        f.assign_op_token(true),
+        assign_op_doc(&init, f),
         if value_breaks { indent(value) } else { value },
     ])
-}
-
-/// The `COMMA` token immediately following `node` among its siblings (skipping
-/// trivia), if any.
-fn next_comma(node: &SyntaxNode) -> Option<tctidy_syntax::SyntaxToken> {
-    let mut cur = node.next_sibling_or_token();
-    while let Some(el) = cur {
-        match el.as_token() {
-            Some(t) if t.kind() == SyntaxKind::COMMA => return Some(t.clone()),
-            Some(t) if t.kind().is_trivia() => {}
-            _ => return None,
-        }
-        cur = el.next_sibling_or_token();
-    }
-    None
 }
 
 // ---- helpers ----
@@ -1342,7 +1352,7 @@ fn verbatim_node(node: &SyntaxNode) -> Doc {
 /// Returned content is meant to live **inside** the members' indent (so dangling
 /// comments line up with the members); each piece is prefixed by a hard break and
 /// none is appended, so the closer stays on the next, dedented line.
-fn dangling_inner(node: &SyntaxNode, end_kind: SyntaxKind, f: &FormatContext) -> Doc {
+pub(crate) fn dangling_inner(node: &SyntaxNode, end_kind: SyntaxKind, f: &FormatContext) -> Doc {
     let cap = f.style.blank_lines_max;
     let Some(end_tok) = node
         .children_with_tokens()
@@ -1411,18 +1421,6 @@ fn member_wraps(decl: &VarDecl, f: &FormatContext) -> bool {
         || wrap_after_colon(decl)
         || wrap_before_init(decl)
         || name_list_comments(decl, f)
-}
-
-/// Whether `node` has a direct child token of the given kind.
-fn has_token(node: &SyntaxNode, kind: SyntaxKind) -> bool {
-    token_of(node, kind).is_some()
-}
-
-/// The first direct child token of the given kind.
-fn token_of(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxToken> {
-    node.children_with_tokens()
-        .filter_map(|e| e.into_token())
-        .find(|t| t.kind() == kind)
 }
 
 fn display_width(s: &str) -> usize {

@@ -37,6 +37,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or types, fewer when operators separate them (about 80 to 200), or about 2000
   operators or 1000 member accesses in one expression. Code between this limit
   and the crash used to be formatted and is now refused too.
+- Formatter: a comment or pragma can now be anywhere between two tokens. Many
+  positions made the formatter refuse the whole file ("would be lost"): before
+  a `)`, `]` or `,`, after `IF`, `ELSIF`, `WHILE`, `REPEAT`, `UNTIL` or `CASE`,
+  in a `FOR` header, around `CASE` labels, before the `:=` or `;` of a
+  declaration, around an `AT` address, on the `VAR` or `STRUCT` line, before
+  `END_TYPE`, or a `//` comment on both the last argument of a call and its `);`.
+- Formatter: a structure that extends a type from a library
+  (`TYPE ST_A EXTENDS Lib.ST_Base`) keeps the full name. It used to come out
+  as `EXTENDS Lib`, which broke the declaration.
+- Formatter: a comment after the last argument of a call written on several
+  lines stays before the `)` instead of moving after the `;`. A comment before
+  the `;` of a declaration loses the space that followed it
+  (`a : INT (* c *) ;` becomes `a : INT (* c *);`).
+- Formatter: an `EXTENDS` or `IMPLEMENTS` type written on the line after the
+  keyword joins the header line, and so does an interface whose comma starts the
+  line. A list of interfaces broken after a comma is indented. They used to start
+  at the first column.
+- Formatter: with `trailing_comma_enum = "when_broken"`, a last comma written on
+  its own line goes right after the last value.
+- Formatter: formatting twice gives the same result for a commented argument
+  list with a nested call on several lines, and for a structure or array
+  initializer over its limit that starts on the line after `:=`.
+- Formatter: a call with a block comment or a pragma, whose only line breaks are
+  inside its arguments (in a nested call, parentheses or an index), no longer
+  puts each argument on its own line. It still does after a `//` comment, or when
+  the source breaks the line at an operator of the argument itself.
 
 ## [0.5.0] - 2026-11-06
 

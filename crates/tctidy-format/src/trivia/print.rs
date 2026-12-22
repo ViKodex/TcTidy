@@ -48,6 +48,19 @@ pub(crate) fn trailing_doc(pieces: &[Piece], min_spaces: usize) -> Doc {
     line_suffix(concat(inner))
 }
 
+/// Trailing comments kept right after their token, before whatever follows on
+/// the line (`a (* c *),`). A line comment cannot stay there: it is deferred to
+/// the end of the line like [`trailing_doc`].
+pub(crate) fn trailing_in_place(pieces: &[Piece], min_spaces: usize) -> Doc {
+    concat(pieces.iter().map(|piece| {
+        if piece.is_line_comment() {
+            trailing_doc(std::slice::from_ref(piece), min_spaces)
+        } else {
+            concat([text(" "), verbatim(&piece.text)])
+        }
+    }))
+}
+
 /// Render the complete trivia gap between two significant tokens.
 ///
 /// Inline comments stay between the tokens with `inline_prefix` before the
