@@ -94,7 +94,7 @@ tctidy-syntax ─► tctidy-format ─► tctidy ─► tctidy-cli
   Most rules print what precedes a token through `FormatContext::gap`, which keeps
   the comments there; the others place these comments themselves.
   `crates/tctidy-format/tests/comment_gaps.rs` inserts comments between every pair
-  of tokens of each construct to prove that no rule forgets one.
+  of tokens of each construct to check that no rule forgets one.
 - **TwinCAT XML: splice, never re-serialize.** No XML writer preserves bytes
   (attribute order, quoting, escaping, whitespace are all free choices). So TcTidy uses
   `quick-xml` only to *locate* the ST CDATA byte-ranges and splices formatted ST

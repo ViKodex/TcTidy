@@ -596,7 +596,8 @@ fn comments_keep_their_place_around_statement_tokens() {
             "x := F(a // old\n    , b OR c OR d OR e);",
             "x := F(a, // old\n       b OR c OR d OR e);",
         ),
-        // A comment that breaks an argument keeps one argument per line.
+        // One argument per line when a `//` comment, or a source line break at an
+        // operator of a commented argument, breaks one of them.
         (
             "Motor(Enable := bA AND // ready\n    bB, Speed := 10);",
             "Motor(Enable := bA AND // ready\n          bB,\n      Speed  := 10);",
@@ -604,6 +605,18 @@ fn comments_keep_their_place_around_statement_tokens() {
         (
             "Motor(Enable := bA (* ready *) AND\n    bB, Speed := 10);",
             "Motor(Enable := bA (* ready *) AND\n          bB,\n      Speed  := 10);",
+        ),
+        (
+            "Motor(Enable := (bA // ready\n    OR bB), Speed := 10);",
+            "Motor(Enable := (bA // ready\n          OR bB),\n      Speed  := 10);",
+        ),
+        // So does a line break before the `)`.
+        ("F(a, b (* old *)\n);", "F(a,\n  b (* old *));"),
+        // A line break deeper in the argument does not count: the first pass may
+        // have added it.
+        (
+            "Motor(Enable := (bA (* ready *) AND\n    bB), Speed := 10);",
+            "Motor(Enable := (bA (* ready *) AND\n          bB), Speed := 10);",
         ),
         // A name alone on its line is not padded.
         (
@@ -723,6 +736,21 @@ fn line_breaks_around_a_single_commented_argument_are_stable() {
             let once = format(src);
             assert_eq!(format(&once), once, "{src:?}");
         }
+    }
+}
+
+/// The trailing comma of a list on several lines, when a comment keeps the only
+/// line break around its single argument.
+#[test]
+fn a_single_commented_argument_on_its_own_line_takes_the_trailing_comma() {
+    let style = StyleConfig {
+        trailing_comma_collection: TrailingSeparator::WhenBroken,
+        ..StyleConfig::default()
+    };
+    for src in ["F(\n  (* c *)\n  a,);", "F(a, (* c *)\n  );"] {
+        let out = format_implementation(&parse_implementation(src), &style, LineEnding::Lf)
+            .expect("implementation formats cleanly");
+        assert_eq!(out, src);
     }
 }
 

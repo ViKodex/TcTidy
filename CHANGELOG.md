@@ -51,12 +51,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `;` of a declaration loses the space that followed it
   (`a : INT (* c *) ;` becomes `a : INT (* c *);`).
 - Formatter: an `EXTENDS` or `IMPLEMENTS` type written on the line after the
-  keyword joins the header line, and a list of interfaces broken after a comma is
-  indented. Both used to start at the first column.
+  keyword joins the header line, and so does an interface whose comma starts the
+  line. A list of interfaces broken after a comma is indented. They used to start
+  at the first column.
+- Formatter: with `trailing_comma_enum = "when_broken"`, a last comma written on
+  its own line goes right after the last value.
 - Formatter: formatting twice gives the same result for a commented argument
-  list with a nested call on several lines, and for an initializer over its
-  limit that starts on the line after `:=`. A commented argument list whose only
-  line breaks are inside a nested call stays on one line.
+  list with a nested call on several lines, and for a structure or array
+  initializer over its limit that starts on the line after `:=`.
+- Formatter: a call with a block comment or a pragma, whose only line breaks are
+  inside its arguments (in a nested call, parentheses or an index), no longer
+  puts each argument on its own line. It still does after a `//` comment, or when
+  the source breaks the line at an operator of the argument itself.
 
 ## [0.5.0] - 2026-11-06
 

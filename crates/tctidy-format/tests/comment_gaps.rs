@@ -217,7 +217,16 @@ fn insert(source: &str, comments: &[(usize, String)]) -> String {
 
 #[test]
 fn a_comment_is_kept_in_every_token_gap() {
-    let forms = [" (* c *) ", " // c\n", "\n(* c *)\n", " (* c *) // d\n"];
+    let forms = [
+        " (* c *) ",
+        " // c\n",
+        "\n(* c *)\n",
+        " (* c *) // d\n",
+        " /* c */ ",
+        " (* c\n d *) ",
+        " {warning 'c'} ",
+        "\n{warning 'c'}\n",
+    ];
     let mut failures = Vec::new();
     let mut checked = 0;
     for (section, sources) in [
