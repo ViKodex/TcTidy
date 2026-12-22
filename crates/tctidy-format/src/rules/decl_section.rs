@@ -206,7 +206,9 @@ fn own_line_before(node: &SyntaxNode, f: &FormatContext) -> Doc {
     ])
 }
 
-/// An `EXTENDS`/`IMPLEMENTS` clause: keyword + space-separated (dotted) type list.
+/// An `EXTENDS`/`IMPLEMENTS` clause: keyword + comma-separated (dotted) type list.
+/// It stays on one line, except that a list the source breaks after a comma keeps
+/// its lines, indented.
 fn format_clause(node: &SyntaxNode, f: &FormatContext) -> Doc {
     let mut parts = Vec::new();
     let mut previous: Option<SyntaxToken> = None;
@@ -240,22 +242,17 @@ fn format_clause(node: &SyntaxNode, f: &FormatContext) -> Doc {
                 (SyntaxKind::COMMA | SyntaxKind::EXTENDS_KW | SyntaxKind::IMPLEMENTS_KW, _) => " ",
                 _ => "",
             };
-            parts.push(
-                gap_doc(
-                    previous,
-                    &first,
-                    f.comments,
-                    f.style.trailing_comment_min_spaces as usize,
-                    f.style.blank_lines_max,
-                    default,
-                )
-                .0,
-            );
+            let next_line = previous.kind() == SyntaxKind::COMMA && token_after_newline(&first);
+            parts.push(if next_line && !f.is_commented(&first) {
+                hard_line()
+            } else {
+                f.gap(&first, default)
+            });
         }
         parts.push(doc);
         previous = Some(last);
     }
-    concat(parts)
+    indent(concat(parts))
 }
 
 // ---- VAR blocks ----

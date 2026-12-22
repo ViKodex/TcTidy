@@ -23,6 +23,18 @@ const IMPLEMENTATIONS: &[&str] = &[
     "x := F(a,\n       b);",
     "Motor(Enable := a, Speed := b, Done => c);",
     "Motor(Enable := a,\n      Speed := b\n);",
+    "Motor(Enable := a AND b, Speed := c, Done => d);",
+    "F(\n    a\n);",
+    "F(\n    p := NOT a,\n);",
+    "F(a + b\n);",
+    "F(a +\n  b, c);",
+    "x := F(a, b OR c OR d OR e);",
+    "x := F(a,\n       b OR c OR d OR e\n);",
+    "x := F(a, G(p := b, q := c), d);",
+    "x := F((a OR b OR c OR d), NOT e);",
+    "x := a[b OR c OR d OR e, f];",
+    "x := [a, b OR c OR d OR e];",
+    "x := [\n    F(a, b),\n    b OR c OR d OR e\n];",
     "x := [1, 2];",
     "x := [\n    1,\n    2\n];",
     "x := (a := 1, b := 2);",
@@ -62,6 +74,8 @@ const DECLARATIONS: &[&str] = &[
     "TYPE T : (0..10);\nEND_TYPE",
     "FUNCTION_BLOCK PUBLIC F EXTENDS A.B IMPLEMENTS I, J\nVAR\n    a : INT;\nEND_VAR",
     "FUNCTION_BLOCK F\nVAR_GENERIC CONSTANT\n    n : INT := 1;\nEND_VAR\nEXTENDS A\nIMPLEMENTS I",
+    "TYPE T EXTENDS\nLIB.U :\nSTRUCT\n    a : INT;\nEND_STRUCT\nEND_TYPE",
+    "FUNCTION_BLOCK F EXTENDS\nA IMPLEMENTS I,\nJ",
     "FUNCTION F : INT;\nVAR_INPUT\n    a : INT;\nEND_VAR",
 ];
 
@@ -156,7 +170,8 @@ fn tokens(node: &SyntaxNode) -> Vec<String> {
         .collect()
 }
 
-/// Formatting keeps every token and comment in order, and is stable.
+/// Formatting keeps every token and comment in order, leaves no space at the end
+/// of a line, and is stable.
 fn check(section: Section, source: &str, style: &StyleConfig) -> Result<(), String> {
     let before = section.parse(source)?;
     let output = section.format(source, style)?;
@@ -165,6 +180,9 @@ fn check(section: Section, source: &str, style: &StyleConfig) -> Result<(), Stri
         .map_err(|errors| format!("the output does not parse: {errors}\n{output}"))?;
     if tokens(&after) != tokens(&before) {
         return Err(format!("a token or a comment moved:\n{output}"));
+    }
+    if output.lines().any(|line| line.ends_with(' ')) {
+        return Err(format!("a line ends with a space:\n{output}"));
     }
     match section.format(&output, style) {
         Ok(second) if second == output => Ok(()),

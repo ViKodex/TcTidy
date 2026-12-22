@@ -4,6 +4,7 @@
 //! `IF (a) // why\n OR (b) // why2\nTHEN`) must be kept. Comments are data,
 //! losing them silently is the worst class of bug a formatter can have.
 
+use tctidy_format::style::TrailingSeparator;
 use tctidy_format::{format_declaration, format_implementation, StyleConfig};
 use tctidy_pretty::LineEnding;
 use tctidy_syntax::tokens::lex;
@@ -590,6 +591,25 @@ fn comments_keep_their_place_around_statement_tokens() {
             "Motor(Enable := bRun // old\n    , Speed := 10);",
             "Motor(Enable := bRun, // old\n      Speed  := 10);",
         ),
+        // The next argument is laid out as if the comment was already there.
+        (
+            "x := F(a // old\n    , b OR c OR d OR e);",
+            "x := F(a, // old\n       b OR c OR d OR e);",
+        ),
+        // A comment that breaks an argument keeps one argument per line.
+        (
+            "Motor(Enable := bA AND // ready\n    bB, Speed := 10);",
+            "Motor(Enable := bA AND // ready\n          bB,\n      Speed  := 10);",
+        ),
+        (
+            "Motor(Enable := bA (* ready *) AND\n    bB, Speed := 10);",
+            "Motor(Enable := bA (* ready *) AND\n          bB,\n      Speed  := 10);",
+        ),
+        // A name alone on its line is not padded.
+        (
+            "Motor(Enable := bRun,\n      Dir\n      (* old *)\n      := bB);",
+            "Motor(Enable := bRun,\n      Dir\n      (* old *)\n      := bB);",
+        ),
         // Two of them at the end of a call stay on their own lines.
         (
             "Motor(Enable := bRun,\n      Speed := 10 // fast\n); // start",
@@ -674,4 +694,58 @@ fn a_commented_argument_broken_over_lines_stays_aligned() {
     let src = "x := y + TO_DINT((a - b) * (* s1 *)\n                     (c - d) * (* s2 *)\n                     1000);";
     let expected = "x := y + TO_DINT((a - b) * (* s1 *)\n                     (c - d) * (* s2 *)\n                     1000);";
     assert_eq!(imp(src), expected);
+}
+
+/// With one argument, the output drops the line breaks around it: they must not
+/// choose a layout that the next pass would not choose again.
+#[test]
+fn line_breaks_around_a_single_commented_argument_are_stable() {
+    let padded = StyleConfig {
+        space_inside_parens: true,
+        ..StyleConfig::default()
+    };
+    let trailing_comma = StyleConfig {
+        trailing_comma_collection: TrailingSeparator::WhenBroken,
+        ..StyleConfig::default()
+    };
+    let cases = [
+        "F(a + // why\n  b\n);",
+        "F(\n    p := NOT a (* c *)\n);",
+        "F(a (* c *)\n  , (* d *)\n);",
+        "F(\n    a (* c *) + b\n);",
+    ];
+    for style in [&padded, &trailing_comma] {
+        let format = |src: &str| {
+            format_implementation(&parse_implementation(src), style, LineEnding::Lf)
+                .expect("implementation formats cleanly")
+        };
+        for src in cases {
+            let once = format(src);
+            assert_eq!(format(&once), once, "{src:?}");
+        }
+    }
+}
+
+/// The base type and the interfaces stay on the header line, or keep the source
+/// lines of their list, indented.
+#[test]
+fn a_header_clause_written_on_the_next_line_is_joined_or_indented() {
+    let cases = [
+        (
+            "TYPE T EXTENDS\nST_Base : STRUCT\n    a : INT;\nEND_STRUCT\nEND_TYPE",
+            "TYPE T EXTENDS ST_Base : STRUCT\n    a : INT;\nEND_STRUCT\nEND_TYPE",
+        ),
+        (
+            "FUNCTION_BLOCK F EXTENDS\nFB_Base",
+            "FUNCTION_BLOCK F EXTENDS FB_Base",
+        ),
+        (
+            "FUNCTION_BLOCK F IMPLEMENTS I_A,\nI_B, // old\nI_C",
+            "FUNCTION_BLOCK F IMPLEMENTS I_A,\n    I_B, // old\n    I_C",
+        ),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(dec(src), expected, "{src:?}");
+        assert_eq!(dec(expected), expected, "second pass of {src:?}");
+    }
 }

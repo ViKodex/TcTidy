@@ -47,10 +47,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`TYPE ST_A EXTENDS Lib.ST_Base`) keeps the full name. It used to come out
   as `EXTENDS Lib`, which broke the declaration.
 - Formatter: a comment after the last argument of a call written on several
-  lines stays before the `)` instead of moving after the `;`.
+  lines stays before the `)` instead of moving after the `;`. A comment before
+  the `;` of a declaration loses the space that followed it
+  (`a : INT (* c *) ;` becomes `a : INT (* c *);`).
+- Formatter: an `EXTENDS` or `IMPLEMENTS` type written on the line after the
+  keyword joins the header line, and a list of interfaces broken after a comma is
+  indented. Both used to start at the first column.
 - Formatter: formatting twice gives the same result for a commented argument
   list with a nested call on several lines, and for an initializer over its
-  limit that starts on the line after `:=`.
+  limit that starts on the line after `:=`. A commented argument list whose only
+  line breaks are inside a nested call stays on one line.
 
 ## [0.5.0] - 2026-11-06
 
