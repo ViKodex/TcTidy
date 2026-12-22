@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sends one when the Windows system code page is UTF-8, and every open POU
   then failed to format. Formatted raw ST is written to stdout without the
   mark; TwinCAT XML keeps it.
+- Formatter: code nested too deep is now refused with a parse error that names
+  the line, instead of overflowing the stack and ending the process, which
+  stopped a `--files-from` batch at that file and left a `--stdin-sections` run
+  without any result. The limit is about 250 nested blocks, parentheses, calls
+  or types, fewer when operators separate them (about 80 to 200), or about 2000
+  operators or 1000 member accesses in one expression. Code between this limit
+  and the crash used to be formatted and is now refused too.
 
 ## [0.5.0] - 2026-11-06
 

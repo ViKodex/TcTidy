@@ -66,9 +66,14 @@ tctidy-syntax ─► tctidy-format ─► tctidy ─► tctidy-cli
   verbatim around the significant tokens it precedes (so the tree is lossless by
   construction). Every loop advances by at least one token (`err_and_bump` on no
   progress) so parsing always terminates; recovery wraps unexpected tokens in
-  `ERROR` nodes instead of panicking. Parentheses are preserved as `PAREN_EXPR`
-  nodes and never added or removed, so precedence-table mistakes can never change
-  meaning.
+  `ERROR` nodes instead of panicking. The depth of the tree is bounded: past
+  `MAX_NESTING` levels of blocks, expressions and types the parser records a
+  `TooDeep` error and stops. An operator, its right operand or a postfix suffix,
+  which also deepen the tree, count for a fraction of a level. The parser and the
+  formatter recurse over that depth, and the facade runs them on a thread with a
+  fixed stack that holds it, so deep input cannot overflow the stack, whatever
+  the caller's. Parentheses are preserved as `PAREN_EXPR` nodes and never added
+  or removed, so precedence-table mistakes can never change meaning.
 - **Group-based Doc IR.** `Text` carries its pre-measured width so the
   fitting check is O(width). `HardLine` implies `BreakParent`. The printer is an
   iterative command stack (no recursion → no stack overflow on deep nesting).

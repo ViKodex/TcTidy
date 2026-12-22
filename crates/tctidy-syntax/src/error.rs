@@ -23,6 +23,10 @@ pub enum ErrorKind {
     Unexpected,
     /// A lexical problem (e.g. unterminated string/comment).
     Lex,
+    /// Blocks, expressions or types nested past
+    /// [`MAX_NESTING`](crate::MAX_NESTING); the rest of the input was not
+    /// parsed.
+    TooDeep,
 }
 
 impl SyntaxError {
