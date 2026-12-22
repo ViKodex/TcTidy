@@ -7,7 +7,7 @@
 //! loop advances by at least one token (via `err_and_bump` on no progress), so
 //! parsing always terminates.
 
-use super::super::parser_impl::Parser;
+use super::super::parser_impl::{Parser, LEVEL, OPERATOR};
 use super::at_name;
 use super::expr::expr;
 use crate::error::ErrorKind;
@@ -25,13 +25,15 @@ pub(crate) fn impl_part_body(p: &mut Parser) {
 /// `STMT_LIST` of statements until `is_end(p)` holds (or EOF).
 fn stmt_list(p: &mut Parser, is_end: impl Fn(&Parser) -> bool) {
     p.start(STMT_LIST);
-    while !p.at_eof() && !is_end(p) {
-        let before = p.at_pos();
-        statement(p);
-        if p.at_pos() == before && !p.at_eof() && !is_end(p) {
-            p.err_and_bump("expected a statement");
+    p.nested(LEVEL, |p| {
+        while !p.at_eof() && !is_end(p) {
+            let before = p.at_pos();
+            statement(p);
+            if p.at_pos() == before && !p.at_eof() && !is_end(p) {
+                p.err_and_bump("expected a statement");
+            }
         }
-    }
+    });
     p.finish_node();
 }
 
@@ -112,14 +114,16 @@ fn expr_stmt(p: &mut Parser) {
 /// erroring. Plain `expr` is unchanged, so statement-level assignments are
 /// unaffected.
 fn cond(p: &mut Parser) {
-    let cp = p.checkpoint();
-    expr(p);
-    while p.at(ASSIGN) {
-        p.start_at(cp, BIN_EXPR);
-        p.bump(); // :=
+    p.nested(LEVEL, |p| {
+        let cp = p.checkpoint();
         expr(p);
-        p.finish_node();
-    }
+        while p.at(ASSIGN) && p.link(OPERATOR) {
+            p.start_at(cp, BIN_EXPR);
+            p.bump(); // :=
+            expr(p);
+            p.finish_node();
+        }
+    });
 }
 
 fn if_stmt(p: &mut Parser) {

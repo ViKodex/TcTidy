@@ -84,6 +84,26 @@ fn a_section_that_fails_does_not_stop_the_others() {
 }
 
 #[test]
+fn a_section_nested_too_deep_fails_alone() {
+    let deep = format!("x := {}1{};", "(".repeat(1000), ")".repeat(1000));
+    let (results, code) = format(json!([
+        { "source": "x:=1;" },
+        { "source": deep },
+        { "source": "y:=2;" },
+    ]));
+
+    assert_eq!(code, 3, "a section that fails to format exits 3");
+    assert_eq!(
+        results,
+        [
+            json!({ "output": "x := 1;" }),
+            json!({ "error": "parse error in implementation: line 1 (line 1: nested too deep, or too many operators in one expression)" }),
+            json!({ "output": "y := 2;" }),
+        ]
+    );
+}
+
+#[test]
 fn each_section_uses_the_config_of_its_file() {
     let dir = scratch("config");
     let lower = dir.join("lower");

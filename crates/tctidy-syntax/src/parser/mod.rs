@@ -13,6 +13,7 @@ use crate::kind::SyntaxKind::{self, DECL_PART, IMPL_PART, SOURCE_FILE};
 use crate::lexer::lex;
 use crate::parse::Parse;
 use parser_impl::Parser;
+pub use parser_impl::MAX_NESTING;
 
 /// Parse a whole raw-ST file (stdin path). Root: `SOURCE_FILE`.
 pub fn parse_source_file(src: &str) -> Parse<SourceFile> {

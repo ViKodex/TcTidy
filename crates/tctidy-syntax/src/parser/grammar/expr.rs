@@ -2,18 +2,18 @@
 //! table. Postfix `.`/`[]`/`^`/`()` chains build left-associative nodes via
 //! checkpoints. Parentheses are preserved as `PAREN_EXPR`.
 
-use super::super::parser_impl::Parser;
+use super::super::parser_impl::{Parser, LEVEL, OPERAND, OPERATOR, SUFFIX};
 use super::{at_name, dotted_name};
 use crate::error::ErrorKind;
 use crate::kind::SyntaxKind::{self, *};
 
 pub(crate) fn expr(p: &mut Parser) {
-    expr_bp(p, 0, None);
+    p.nested(LEVEL, |p| expr_bp(p, 0, None));
 }
 
 /// Parse an expression whose top level ends before `terminator`.
 pub(crate) fn expr_before(p: &mut Parser, terminator: SyntaxKind) {
-    expr_bp(p, 0, Some(terminator));
+    p.nested(LEVEL, |p| expr_bp(p, 0, Some(terminator)));
 }
 
 /// Left/right binding powers; `None` if `kind` is not a binary operator.
@@ -42,12 +42,12 @@ fn expr_bp(p: &mut Parser, min_bp: u8, terminator: Option<SyntaxKind>) {
         let Some((lbp, rbp)) = binding_power(op) else {
             break;
         };
-        if lbp < min_bp {
+        if lbp < min_bp || !p.link(OPERATOR) {
             break;
         }
         p.start_at(cp, BIN_EXPR);
         p.bump(); // operator
-        expr_bp(p, rbp, terminator);
+        p.nested(OPERAND, |p| expr_bp(p, rbp, terminator));
         p.finish_node();
     }
 }
@@ -57,7 +57,7 @@ fn unary(p: &mut Parser) {
         NOT_KW | MINUS | PLUS => {
             p.start(UNARY_EXPR);
             p.bump();
-            unary(p);
+            p.nested(LEVEL, unary);
             p.finish_node();
         }
         _ => postfix(p),
@@ -68,9 +68,19 @@ fn postfix(p: &mut Parser) {
     let cp = p.checkpoint();
     primary(p);
     loop {
-        match p.current() {
-            DOT => {
-                p.start_at(cp, QUALIFIED_REF);
+        let suffix = match p.current() {
+            DOT => QUALIFIED_REF,
+            L_BRACK => INDEX_EXPR,
+            CARET => DEREF_EXPR,
+            L_PAREN => CALL_EXPR,
+            _ => break,
+        };
+        if !p.link(SUFFIX) {
+            break;
+        }
+        p.start_at(cp, suffix);
+        match suffix {
+            QUALIFIED_REF => {
                 p.bump();
                 // A member name, or a bit-access index (`port.0`, `flags.11`).
                 if at_name(p) || p.at(INT_NUMBER) {
@@ -80,10 +90,8 @@ fn postfix(p: &mut Parser) {
                 } else {
                     p.error(ErrorKind::Expected, "expected name or bit index after '.'");
                 }
-                p.finish_node();
             }
-            L_BRACK => {
-                p.start_at(cp, INDEX_EXPR);
+            INDEX_EXPR => {
                 p.bump();
                 if !p.at(R_BRACK) {
                     expr(p);
@@ -92,20 +100,11 @@ fn postfix(p: &mut Parser) {
                     }
                 }
                 p.expect(R_BRACK);
-                p.finish_node();
             }
-            CARET => {
-                p.start_at(cp, DEREF_EXPR);
-                p.bump();
-                p.finish_node();
-            }
-            L_PAREN => {
-                p.start_at(cp, CALL_EXPR);
-                arg_list(p);
-                p.finish_node();
-            }
-            _ => break,
+            CALL_EXPR => arg_list(p),
+            _ => p.bump(), // ^
         }
+        p.finish_node();
     }
 }
 
@@ -229,6 +228,10 @@ fn arg(p: &mut Parser) {
 /// A type reference: elementary keyword, named/qualified type, `STRING(n)`,
 /// `ARRAY[..] OF`, `POINTER TO`, `REFERENCE TO`, inline enum, or subrange.
 pub(crate) fn type_ref(p: &mut Parser) {
+    p.nested(LEVEL, type_ref_inner);
+}
+
+fn type_ref_inner(p: &mut Parser) {
     match p.current() {
         STRING_KW | WSTRING_KW => {
             p.start(STRING_TYPE);

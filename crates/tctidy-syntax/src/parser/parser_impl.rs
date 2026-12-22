@@ -13,6 +13,11 @@
 //! and lookahead past EOF yields `EOF`, so parsing always terminates and never
 //! panics. Unmodelled input becomes `ERROR` nodes; the caller (the formatter)
 //! refuses to format when any error is present, leaving the file untouched.
+//!
+//! Depth: every recursive rule goes down through [`Parser::nested`], and every
+//! link of a chain through [`Parser::link`]. Together they bound the depth of the
+//! tree, not only the recursion of the parser, because the formatter recurses
+//! over the tree.
 
 use rowan::{Checkpoint, GreenNode, GreenNodeBuilder};
 use text_size::{TextRange, TextSize};
@@ -20,6 +25,30 @@ use text_size::{TextRange, TextSize};
 use crate::error::{ErrorKind, SyntaxError};
 use crate::kind::SyntaxKind::{self, EOF, ERROR};
 use crate::lexer::LexToken;
+
+/// How many levels of blocks, parentheses, calls, indexes and types may nest,
+/// counted together. Operators and suffixes also deepen the tree and count for a
+/// fraction of a level, so the limit is lower with operators between the levels,
+/// and a flat chain can be much longer. Deeper input is refused with an
+/// [`ErrorKind::TooDeep`] error.
+///
+/// This bounds the depth of the tree. Parsing at that depth fits the default
+/// stack of a thread; formatting needs a larger one, which the `tctidy` facade
+/// provides.
+pub const MAX_NESTING: usize = 256;
+
+// What each construct adds to the depth, weighted by the stack it takes.
+
+/// One level of [`MAX_NESTING`].
+pub(crate) const LEVEL: usize = 16;
+/// A `.`, `[ ]`, `^` or call suffix.
+pub(crate) const SUFFIX: usize = 4;
+/// The right operand of a binary operator.
+pub(crate) const OPERAND: usize = 4;
+/// A binary operator. Generated code can join over a thousand operands.
+pub(crate) const OPERATOR: usize = 2;
+
+const MAX_DEPTH: usize = MAX_NESTING * LEVEL;
 
 pub(crate) struct Parser<'a> {
     text: &'a str,
@@ -34,6 +63,13 @@ pub(crate) struct Parser<'a> {
     byte_pos: usize,
     builder: GreenNodeBuilder<'static>,
     errors: Vec<SyntaxError>,
+    /// Depth of the current rule in the tree, see [`MAX_DEPTH`].
+    depth: usize,
+    /// The deepest the tree gets under the current rule so far.
+    deepest: usize,
+    /// Set once the input nested too deep: the rest was skipped, so later
+    /// errors are only its consequences and are not recorded.
+    too_deep: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -53,6 +89,9 @@ impl<'a> Parser<'a> {
             byte_pos: 0,
             builder: GreenNodeBuilder::new(),
             errors: Vec::new(),
+            depth: 0,
+            deepest: 0,
+            too_deep: false,
         }
     }
 
@@ -146,6 +185,9 @@ impl<'a> Parser<'a> {
     // --- errors / recovery ---
 
     pub(crate) fn error(&mut self, kind: ErrorKind, msg: impl Into<String>) {
+        if self.too_deep {
+            return;
+        }
         let at = TextSize::from(self.byte_pos as u32);
         self.errors
             .push(SyntaxError::new(kind, msg, TextRange::empty(at)));
@@ -162,6 +204,49 @@ impl<'a> Parser<'a> {
         self.error(ErrorKind::Unexpected, msg);
         self.bump();
         self.finish_node();
+    }
+
+    /// Run the rule `f`, `cost` deeper in the tree.
+    pub(crate) fn nested(&mut self, cost: usize, f: impl FnOnce(&mut Self)) {
+        let (depth, deepest) = (self.depth, self.deepest);
+        if self.fits(depth + cost) {
+            self.depth = depth + cost;
+            self.deepest = self.depth;
+            f(self);
+        }
+        self.depth = depth;
+        self.deepest = self.deepest.max(deepest);
+    }
+
+    /// Add a link to the chain the current rule parses, before wrapping it with
+    /// [`Parser::start_at`]: all the rule parsed so far gets `cost` deeper,
+    /// however deep its first operand already was. Returns `false` when that is
+    /// too deep. The chain must be all its [`Parser::nested`] rule has parsed.
+    pub(crate) fn link(&mut self, cost: usize) -> bool {
+        let fits = self.fits(self.deepest + cost);
+        if fits {
+            self.deepest += cost;
+        }
+        fits
+    }
+
+    /// Whether the tree may reach `depth`. Past [`MAX_DEPTH`], record a
+    /// [`ErrorKind::TooDeep`] error and wrap the rest of the input in an `ERROR`
+    /// node: every enclosing rule then meets EOF and returns.
+    fn fits(&mut self, depth: usize) -> bool {
+        if depth <= MAX_DEPTH {
+            return true;
+        }
+        self.error(ErrorKind::TooDeep, "nested too deep");
+        self.too_deep = true;
+        if !self.at_eof() {
+            self.start(ERROR);
+            while !self.at_eof() {
+                self.bump();
+            }
+            self.finish_node();
+        }
+        false
     }
 
     // --- finishing ---

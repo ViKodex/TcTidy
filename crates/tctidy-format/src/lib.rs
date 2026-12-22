@@ -38,6 +38,10 @@ use tctidy_syntax::{Parse, SyntaxKind};
 ///
 /// Refuses (returns `Err`) if the parse carries any error, per the
 /// non-destruction rule the caller then leaves the original untouched.
+///
+/// Recurses over the tree: call it on a thread with a stack of several MiB, as
+/// the `tctidy` facade does, or code near [`tctidy_syntax::MAX_NESTING`] can
+/// overflow it.
 pub fn format_declaration(
     parse: &Parse<DeclPart>,
     style: &StyleConfig,
@@ -46,7 +50,8 @@ pub fn format_declaration(
     format_root(parse, style, eol)
 }
 
-/// Format a parsed `<Implementation><ST>` body into text.
+/// Format a parsed `<Implementation><ST>` body into text. Refuses and recurses
+/// as [`format_declaration`] does.
 pub fn format_implementation(
     parse: &Parse<ImplPart>,
     style: &StyleConfig,

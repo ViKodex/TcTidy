@@ -35,7 +35,7 @@ pub use error::{ErrorKind, SyntaxError};
 pub use kind::SyntaxKind;
 pub use lang::TcStLang;
 pub use parse::Parse;
-pub use parser::{parse_declaration, parse_implementation, parse_source_file};
+pub use parser::{parse_declaration, parse_implementation, parse_source_file, MAX_NESTING};
 pub use syntax_node::{SyntaxElement, SyntaxNode, SyntaxToken};
 
 /// Raw token access for tooling (syntax highlighting, range formatting).

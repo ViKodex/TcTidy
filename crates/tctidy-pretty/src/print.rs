@@ -433,8 +433,8 @@ fn current_line_width(out: &str) -> u16 {
 /// engine's group decisions are local. Returns whether `doc` forces a break in
 /// its parent.
 ///
-/// Recursive: depth is bounded by document nesting (the parser caps construct
-/// nesting via its fuel budget, so the printer never sees pathological depth).
+/// Recursive: its depth follows the nesting of the document, which the parser
+/// bounds by refusing code nested too deep.
 pub(crate) fn propagate_breaks(doc: &mut Doc) -> bool {
     match doc {
         Doc::Text(_, _) => false,
