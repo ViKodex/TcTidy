@@ -91,6 +91,9 @@ tctidy-syntax ─► tctidy-format ─► tctidy ─► tctidy-cli
   that every comment and pragma of the input is still there, in order
   (whitespace aside). A rule that fails to print one makes formatting fail, so
   the caller keeps the input; a missed comment is a refusal, never a deletion.
+  Rules print what precedes a token through `FormatContext::gap`, which keeps the
+  comments there. `crates/tctidy-format/tests/comment_gaps.rs` inserts comments
+  between every pair of tokens of each construct to prove that no rule forgets one.
 - **TwinCAT XML: splice, never re-serialize.** No XML writer preserves bytes
   (attribute order, quoting, escaping, whitespace are all free choices). So TcTidy uses
   `quick-xml` only to *locate* the ST CDATA byte-ranges and splices formatted ST

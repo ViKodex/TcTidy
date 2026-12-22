@@ -37,6 +37,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or types, fewer when operators separate them (about 80 to 200), or about 2000
   operators or 1000 member accesses in one expression. Code between this limit
   and the crash used to be formatted and is now refused too.
+- Formatter: a comment or pragma can now be anywhere between two tokens. Many
+  positions made the formatter refuse the whole file ("would be lost"): before
+  a `)`, `]` or `,`, after `IF`, `ELSIF`, `WHILE`, `REPEAT`, `UNTIL` or `CASE`,
+  in a `FOR` header, around `CASE` labels, before the `:=` or `;` of a
+  declaration, around an `AT` address, on the `VAR` or `STRUCT` line, before
+  `END_TYPE`, or a `//` comment on both the last argument of a call and its `);`.
+- Formatter: a structure that extends a type from a library
+  (`TYPE ST_A EXTENDS Lib.ST_Base`) keeps the full name. It used to come out
+  as `EXTENDS Lib`, which broke the declaration.
+- Formatter: a comment after the last argument of a call written on several
+  lines stays before the `)` instead of moving after the `;`.
+- Formatter: formatting twice gives the same result for a commented argument
+  list with a nested call on several lines, and for an initializer over its
+  limit that starts on the line after `:=`.
 
 ## [0.5.0] - 2026-11-06
 

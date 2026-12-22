@@ -124,3 +124,30 @@ fn verify_trivia_kept(root: &tctidy_syntax::SyntaxNode, out: &str) -> Result<(),
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use tctidy_syntax::parse_implementation;
+
+    use super::*;
+
+    /// A comment missing from the output makes formatting fail (the caller keeps
+    /// the input) rather than disappear.
+    #[test]
+    fn a_comment_missing_from_the_output_is_refused() {
+        let root = parse_implementation("x := a (* c *) + b; // d").syntax_node();
+        assert!(verify_trivia_kept(&root, "x := a (* c *) + b; // d").is_ok());
+        for (output, lost) in [
+            ("x := a + b; // d", "(* c *)"),
+            ("x := a (* c *) + b;", "// d"),
+        ] {
+            let message = verify_trivia_kept(&root, output)
+                .expect_err("a lost comment must refuse formatting")
+                .to_string();
+            assert!(
+                message.contains(&format!("`{lost}` would be lost")),
+                "unexpected message: {message}"
+            );
+        }
+    }
+}

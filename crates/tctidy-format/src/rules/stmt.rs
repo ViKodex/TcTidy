@@ -9,10 +9,10 @@ use tctidy_syntax::ast::{AstNode, Expr};
 use tctidy_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use crate::context::FormatContext;
-use crate::rules::expr::format_expr;
+use crate::rules::expr::{comma_list, format_expr};
 use crate::style::BlockTokenPlacement;
 use crate::trivia::{
-    first_sig_token, gap_doc, last_sig_token, leading_doc, token_after_newline, trailing_doc,
+    first_sig_token, gap_doc, last_sig_token, leading_doc, prev_sig_token, token_of, trailing_doc,
 };
 use crate::verbatim::verbatim;
 
@@ -233,19 +233,16 @@ fn format_stmt(node: &SyntaxNode, f: &FormatContext) -> Doc {
     }
 }
 
-/// The trailing comment bound to the direct child token of `kind` (e.g. a
-/// comment after `THEN`/`DO`/`OF` on a block-header line), or `nil`.
-fn header_trailing(node: &SyntaxNode, kind: SyntaxKind, f: &FormatContext) -> Doc {
-    node.children_with_tokens()
-        .filter_map(|e| e.into_token())
-        .find(|t| t.kind() == kind)
-        .map(|t| {
-            trailing_doc(
-                f.comments.trailing(&t),
-                f.style.trailing_comment_min_spaces as usize,
-            )
-        })
-        .unwrap_or_else(nil)
+/// The trailing comment bound to the direct child token of `kind`, which ends its
+/// line (a comment after `THEN`/`DO`/`OF` on a block-header line, after `STRUCT`),
+/// or `nil`.
+pub(crate) fn header_trailing(node: &SyntaxNode, kind: SyntaxKind, f: &FormatContext) -> Doc {
+    token_of(node, kind).map_or_else(nil, |t| {
+        trailing_doc(
+            f.comments.trailing(&t),
+            f.style.trailing_comment_min_spaces as usize,
+        )
+    })
 }
 
 /// A block keyword (`THEN`/`DO`/`OF`) with its leading separator. With the
@@ -295,18 +292,6 @@ fn keyword_after_previous(node: &SyntaxNode, kind: SyntaxKind, kw: &str, f: &For
     concat([gap, f.kw(kw)])
 }
 
-/// The nearest significant (non-trivia) token before `tok` in the whole stream.
-fn prev_sig_token(tok: &tctidy_syntax::SyntaxToken) -> Option<tctidy_syntax::SyntaxToken> {
-    let mut cur = tok.prev_token();
-    while let Some(t) = cur {
-        if !t.kind().is_trivia() {
-            return Some(t);
-        }
-        cur = t.prev_token();
-    }
-    None
-}
-
 /// Blank lines (and any dangling comments) between a block's last statement and
 /// its `END_*` keyword, attached as that token's leading trivia. Blank lines are
 /// emitted at the block indent; comments at the body indent.
@@ -342,57 +327,27 @@ fn block_tail(node: &SyntaxNode, end_kind: SyntaxKind, f: &FormatContext) -> Doc
 
 /// The optional `;` after a block's `END_*` keyword, if the source had one.
 fn end_semi(node: &SyntaxNode, f: &FormatContext) -> Doc {
-    semicolon_token(node).map_or_else(nil, |semi| semicolon_doc(&semi, f))
+    token_of(node, SyntaxKind::SEMICOLON).map_or_else(nil, |semi| semicolon_doc(&semi, f))
 }
 
 /// A statement's terminating `;`.
 fn semicolon(node: &SyntaxNode, f: &FormatContext) -> Doc {
-    semicolon_token(node).map_or_else(|| text(";"), |semi| semicolon_doc(&semi, f))
-}
-
-fn semicolon_token(node: &SyntaxNode) -> Option<SyntaxToken> {
-    node.children_with_tokens()
-        .filter_map(|e| e.into_token())
-        .find(|t| t.kind() == SyntaxKind::SEMICOLON)
+    token_of(node, SyntaxKind::SEMICOLON).map_or_else(|| text(";"), |semi| semicolon_doc(&semi, f))
 }
 
 /// The `;` together with any comment or pragma between the statement's last
-/// token and it (`x := a (* why *);`). No other rule prints those pieces: they
-/// trail the statement's last token, or lead a `;` written on its own line.
+/// token and it (`x := a (* why *);`).
 fn semicolon_doc(semi: &SyntaxToken, f: &FormatContext) -> Doc {
-    let Some(previous) = prev_sig_token(semi) else {
-        return text(";");
-    };
-    let trailing = f.comments.trailing(&previous);
-    if trailing.is_empty() && f.comments.leading(semi).is_empty() {
-        return text(";");
-    }
-    if token_after_newline(semi) {
-        let (gap, _) = gap_doc(
-            &previous,
-            semi,
-            f.comments,
-            f.style.trailing_comment_min_spaces as usize,
-            f.style.blank_lines_max,
-            "",
-        );
-        return concat([gap, text(";")]);
-    }
-    let mut parts = Vec::new();
-    for piece in trailing {
-        parts.push(text(" "));
-        parts.push(verbatim(&piece.text));
-    }
-    parts.push(text(";"));
-    concat(parts)
+    concat([f.gap(semi, ""), text(";")])
 }
 
-/// The first expression child of `node` (a condition, selector, …).
+/// The first expression child of `node` (a condition, selector, …), with the
+/// space and any comment between the keyword and it.
 fn first_expr(node: &SyntaxNode, f: &FormatContext) -> Doc {
     node.children()
         .find_map(Expr::cast)
-        .map(|e| format_expr(&e, f))
-        .unwrap_or_else(nil)
+        .map(|e| concat([indent(f.gap_before(e.syntax(), " ")), format_expr(&e, f)]))
+        .unwrap_or_else(|| text(" "))
 }
 
 /// `pad` spaces go between the target and the first operator (assignment
@@ -499,14 +454,14 @@ fn jmp_stmt(node: &SyntaxNode, f: &FormatContext) -> Doc {
         .filter_map(|e| e.into_token())
         .find(|t| matches!(t.kind(), SyntaxKind::IDENT | SyntaxKind::TWINCAT_IDENT))
     {
-        parts.push(text(" "));
+        parts.push(f.gap(&name, " "));
         parts.push(text(name.text().to_string()));
     }
     parts.push(semicolon(node, f));
     concat(parts)
 }
 
-fn label_stmt(node: &SyntaxNode, _f: &FormatContext) -> Doc {
+fn label_stmt(node: &SyntaxNode, f: &FormatContext) -> Doc {
     // `name:`, verbatim name plus the colon (no surrounding spaces).
     let name = node
         .children_with_tokens()
@@ -514,7 +469,8 @@ fn label_stmt(node: &SyntaxNode, _f: &FormatContext) -> Doc {
         .find(|t| matches!(t.kind(), SyntaxKind::IDENT | SyntaxKind::TWINCAT_IDENT))
         .map(|t| t.text().to_string())
         .unwrap_or_default();
-    concat([text(name), text(":")])
+    let colon_gap = token_of(node, SyntaxKind::COLON).map_or_else(nil, |t| f.gap(&t, ""));
+    concat([text(name), colon_gap, text(":")])
 }
 
 /// Whether `node` is an `IF` that [`StyleConfig::place_simple_if_on_single_line`]
@@ -577,7 +533,6 @@ fn single_line_if(node: &SyntaxNode, f: &FormatContext) -> Doc {
         .unwrap_or_else(nil);
     group(concat([
         f.kw("IF"),
-        text(" "),
         first_expr(node, f),
         keyword_after_previous(node, SyntaxKind::THEN_KW, "THEN", f),
         indent(concat([line(), body])),
@@ -594,7 +549,6 @@ fn if_stmt(node: &SyntaxNode, f: &FormatContext) -> Doc {
     }
     let mut parts = vec![
         f.kw("IF"),
-        text(" "),
         first_expr(node, f),
         keyword_after_previous(node, SyntaxKind::THEN_KW, "THEN", f),
     ];
@@ -613,7 +567,6 @@ fn if_stmt(node: &SyntaxNode, f: &FormatContext) -> Doc {
         match clause.kind() {
             SyntaxKind::ELSIF_CLAUSE => {
                 parts.push(f.kw("ELSIF"));
-                parts.push(text(" "));
                 parts.push(first_expr(&clause, f));
                 parts.push(keyword_after_previous(
                     &clause,
@@ -745,7 +698,6 @@ fn for_stmt(node: &SyntaxNode, f: &FormatContext) -> Doc {
     let body = block_or_empty(node, f);
     group_break(concat([
         f.kw("FOR"),
-        text(" "),
         range,
         keyword_after_previous(node, SyntaxKind::DO_KW, "DO", f),
         header_trailing(node, SyntaxKind::DO_KW, f),
@@ -757,22 +709,21 @@ fn for_stmt(node: &SyntaxNode, f: &FormatContext) -> Doc {
     ]))
 }
 
+/// ` i := lo TO hi [BY step]`, each part after its space and any comment.
 fn for_range(node: &SyntaxNode, f: &FormatContext) -> Doc {
     let mut parts = Vec::new();
     for elem in node.children_with_tokens() {
-        match elem {
+        let (gap, doc) = match elem {
             SyntaxElement::Node(n) => {
-                if let Some(e) = Expr::cast(n) {
-                    parts.push(format_expr(&e, f));
-                }
+                let gap = f.gap_before(&n, " ");
+                let Some(e) = Expr::cast(n) else { continue };
+                (gap, format_expr(&e, f))
             }
-            SyntaxElement::Token(t) => match t.kind() {
-                SyntaxKind::ASSIGN => parts.push(text(" := ")),
-                SyntaxKind::TO_KW => parts.push(concat([text(" "), f.kw("TO"), text(" ")])),
-                SyntaxKind::BY_KW => parts.push(concat([text(" "), f.kw("BY"), text(" ")])),
-                _ => {}
-            },
-        }
+            SyntaxElement::Token(t) if !t.kind().is_trivia() => (f.gap(&t, " "), f.kw(t.text())),
+            _ => continue,
+        };
+        parts.push(indent(gap));
+        parts.push(doc);
     }
     concat(parts)
 }
@@ -781,7 +732,6 @@ fn while_stmt(node: &SyntaxNode, f: &FormatContext) -> Doc {
     let body = block_or_empty(node, f);
     group_break(concat([
         f.kw("WHILE"),
-        text(" "),
         first_expr(node, f),
         keyword_after_previous(node, SyntaxKind::DO_KW, "DO", f),
         header_trailing(node, SyntaxKind::DO_KW, f),
@@ -795,13 +745,29 @@ fn while_stmt(node: &SyntaxNode, f: &FormatContext) -> Doc {
 
 fn repeat_stmt(node: &SyntaxNode, f: &FormatContext) -> Doc {
     let body = block_or_empty(node, f);
+    // Comments on their own line before `UNTIL` end the body.
+    let until_leading = token_of(node, SyntaxKind::UNTIL_KW)
+        .filter(|until| !f.comments.leading(until).is_empty())
+        .map_or_else(nil, |_| block_tail(node, SyntaxKind::UNTIL_KW, f));
+    let condition_trailing = node
+        .children()
+        .find_map(Expr::cast)
+        .map(|e| {
+            trailing_doc(
+                f.comments.trailing_of(e.syntax()),
+                f.style.trailing_comment_min_spaces as usize,
+            )
+        })
+        .unwrap_or_else(nil);
     group_break(concat([
         f.kw("REPEAT"),
+        header_trailing(node, SyntaxKind::REPEAT_KW, f),
         body,
+        until_leading,
         hard_line(),
         f.kw("UNTIL"),
-        text(" "),
         first_expr(node, f),
+        condition_trailing,
         block_tail(node, SyntaxKind::END_REPEAT_KW, f),
         hard_line(),
         f.kw("END_REPEAT"),
@@ -813,7 +779,6 @@ fn case_stmt(node: &SyntaxNode, f: &FormatContext) -> Doc {
     let selector = first_expr(node, f);
     let mut head = vec![
         f.kw("CASE"),
-        text(" "),
         selector,
         keyword_after_previous(node, SyntaxKind::OF_KW, "OF", f),
     ];
@@ -902,8 +867,10 @@ fn case_arm(node: &SyntaxNode, f: &FormatContext) -> Doc {
         .find(|n| n.kind() == SyntaxKind::STMT_LIST)
         .map(|l| block_body(&l, f))
         .unwrap_or_else(nil);
+    let colon_gap = token_of(node, SyntaxKind::COLON).map_or_else(nil, |t| f.gap(&t, ""));
     concat([
         labels,
+        colon_gap,
         text(":"),
         header_trailing(node, SyntaxKind::COLON, f),
         body,
@@ -911,10 +878,11 @@ fn case_arm(node: &SyntaxNode, f: &FormatContext) -> Doc {
 }
 
 fn case_label_list(node: &SyntaxNode, f: &FormatContext) -> Doc {
-    let labels = node
+    let labels: Vec<_> = node
         .children()
-        .filter(|n| n.kind() == SyntaxKind::CASE_LABEL);
-    join(text(", "), labels.map(|l| case_label(&l, f)))
+        .filter(|n| n.kind() == SyntaxKind::CASE_LABEL)
+        .collect();
+    comma_list(&labels, f, |label| case_label(label, f))
 }
 
 fn case_label(node: &SyntaxNode, f: &FormatContext) -> Doc {
@@ -923,11 +891,18 @@ fn case_label(node: &SyntaxNode, f: &FormatContext) -> Doc {
     for elem in node.children_with_tokens() {
         match elem {
             SyntaxElement::Node(n) => {
+                // Comments before the first bound belong to the arm or the comma.
+                if !parts.is_empty() {
+                    parts.push(f.gap_before(&n, ""));
+                }
                 if let Some(e) = Expr::cast(n) {
                     parts.push(format_expr(&e, f));
                 }
             }
-            SyntaxElement::Token(t) if t.kind() == SyntaxKind::DOTDOT => parts.push(text("..")),
+            SyntaxElement::Token(t) if t.kind() == SyntaxKind::DOTDOT => {
+                parts.push(f.gap(&t, ""));
+                parts.push(text(".."));
+            }
             _ => {}
         }
     }

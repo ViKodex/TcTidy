@@ -4,10 +4,15 @@
 use std::cell::RefCell;
 
 use tctidy_pretty::prelude::*;
+use tctidy_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 use crate::keyword::apply_keyword_case;
 use crate::style::{StyleConfig, TrailingSeparator};
-use crate::trivia::Comments;
+use crate::trivia::{
+    first_sig_token, leading_doc, prev_sig_token, token_after_newline, trailing_doc,
+    trailing_in_place, Comments,
+};
+use crate::verbatim::verbatim;
 
 /// Mutable context threaded through the lowering of a single tree.
 pub struct FormatContext<'a> {
@@ -28,6 +33,55 @@ impl<'a> FormatContext<'a> {
     /// Allocate an id for a layout group that another document can reference.
     pub(crate) fn fresh_group_id(&self) -> GroupId {
         self.group_ids.borrow_mut().fresh()
+    }
+
+    /// What separates `next` from the token before it: `default`, unless the
+    /// source has comments or pragmas there. Those keep their place, inline
+    /// (`a (* c *) b`) or with the source line break when there is one.
+    ///
+    /// A rule prints its tokens through this unless it handles the comments
+    /// before them itself: a comment that nothing prints makes the formatter
+    /// refuse the file.
+    pub(crate) fn gap(&self, next: &SyntaxToken, default: &str) -> Doc {
+        let Some(previous) = prev_sig_token(next).filter(|_| self.is_commented(next)) else {
+            return text(default);
+        };
+        let trailing = self.comments.trailing(&previous);
+        let leading = self.comments.leading(next);
+        let min = self.style.trailing_comment_min_spaces as usize;
+        if token_after_newline(next) {
+            return concat([
+                trailing_doc(trailing, min),
+                hard_line(),
+                leading_doc(leading, self.style.blank_lines_max),
+            ]);
+        }
+        // After an opening delimiter, the comment hugs it: `[(* c *) a`.
+        if matches!(
+            previous.kind(),
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::DOT | SyntaxKind::DOTDOT
+        ) {
+            let after = if matches!(next.kind(), SyntaxKind::R_PAREN | SyntaxKind::R_BRACK) {
+                default
+            } else {
+                " "
+            };
+            let pieces = trailing.iter().map(|piece| verbatim(&piece.text));
+            return concat([text(default), join(text(" "), pieces), text(after)]);
+        }
+        concat([trailing_in_place(trailing, min), text(default)])
+    }
+
+    /// Whether a comment or a pragma separates `tok` from the token before it.
+    pub(crate) fn is_commented(&self, tok: &SyntaxToken) -> bool {
+        !self.comments.leading(tok).is_empty()
+            || prev_sig_token(tok)
+                .is_some_and(|previous| !self.comments.trailing(&previous).is_empty())
+    }
+
+    /// [`Self::gap`] before the first token of `node`.
+    pub(crate) fn gap_before(&self, node: &SyntaxNode, default: &str) -> Doc {
+        first_sig_token(node).map_or_else(|| text(default), |token| self.gap(&token, default))
     }
 
     /// A language keyword, cased per [`StyleConfig::keyword_case`].
