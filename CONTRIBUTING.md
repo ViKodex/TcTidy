@@ -58,7 +58,7 @@ a Rust dependency also needs [cargo-about](https://github.com/EmbarkStudios/carg
   `fix`, `perf`, `docs`, `test`, `refactor`, `build`, `ci` and `chore`. The scope is
   optional; when present it is one of `syntax`, `pretty`, `format`, `twincat`, `cli`,
   `lib`, `vsix`, `installer`, `ci`, `release`, `deps` or `docs`. Add `!` for a
-  breaking change (`feat(cli)!: ...`). A bot comments if the title needs fixing.
+  breaking change (`feat(cli)!: ...`). The **PR title** check says what to fix.
 - **Changelog**: for a `feat`, `fix`, `perf` or breaking change, add one line under
   `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md), in the right section (`Added`,
   `Changed` or `Fixed`), written for users. A check reminds you if it is missing.
