@@ -1,10 +1,10 @@
 name: PR
 
 # Checks the pull request itself (its title and its changelog entry), not the
-# code. It uses pull_request_target so it can comment on pull requests from
-# forks: it runs the workflow from main and never checks out or runs PR code.
+# code. Both checks only read the pull request, so the read-only token of a pull
+# request from a fork is enough.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened, labeled, unlabeled]
 
 permissions: {}
@@ -18,12 +18,10 @@ jobs:
     name: PR title
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      pull-requests: write
+      pull-requests: read
     steps:
       # The title becomes the squashed commit on main.
       - uses: amannn/action-semantic-pull-request@c5e23b7e584519ee15caa684cf60d056aa9f035f # v6.1.3
-        id: lint
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -53,23 +51,6 @@ jobs:
             deps
             docs
           requireScope: false
-      - name: Explain how to fix the title
-        if: always() && steps.lint.outputs.error_message != null
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
-        with:
-          header: pr-title
-          message: |
-            Thanks for the pull request! Its title becomes the commit message on `main`, so it
-            must follow [Conventional Commits](https://www.conventionalcommits.org):
-            `type(scope): subject`, for example `fix(format): keep comments before ELSE`.
-            Please edit the title; this check runs again on its own. The log of the failing
-            **PR title** check says what is wrong.
-      - name: Remove the explanation once the title is valid
-        if: steps.lint.outputs.error_message == null
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
-        with:
-          header: pr-title
-          delete: true
 
   changelog:
     name: Changelog
