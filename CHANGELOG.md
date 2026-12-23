@@ -7,16 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+### Changed
 
-- Formatter: a literal such as `T#2S` or `INT#1` now ends where its value ends, so
-  `T#3S-T#1S`, `INT#1..INT#5` and `CASE` labels such as `INT#1:x := 1;` are no
-  longer refused, and the spacing around the operator is normalized. Typed literals
-  with a base (`WORD#16#FF`) are now accepted. A malformed value such as `T#1h30`
-  is now refused with a parse error.
-- Formatter: `ref=`, `s=` and `r=` are now recognized in any case. In lower case,
-  `refA ref= valueB;` used to be split into two statements. `REF`, `S` and `R`
-  followed by `=` in an expression (`IF REF=1 THEN`) are no longer refused.
 - Formatter: a construct that always breaks (a logical chain over
   `logical_chain_max_inline`, a call with two or more named arguments, an
   initializer over its limit, an argument list written across several lines)
@@ -24,6 +16,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `logical_expression_layout = "expanded_branches"`, inside a parenthesized
   branch of an `OR` or `XOR` chain, and the expression around it wraps with it.
   Such a statement used to stay on one line, even beyond `line_width`.
+- Formatter: a comment after the last argument of a call written on several
+  lines stays before the `)` instead of moving after the `;`. A comment before
+  the `;` of a declaration loses the space that followed it
+  (`a : INT (* c *) ;` becomes `a : INT (* c *);`).
+- Formatter: an `EXTENDS` or `IMPLEMENTS` type written on the line after the
+  keyword joins the header line, and so does an interface whose comma starts the
+  line. A list of interfaces broken after a comma is indented. They used to start
+  at the first column.
+- Formatter: with `trailing_comma_enum = "when_broken"`, a last comma written on
+  its own line goes right after the last value.
+- Formatter: a call with a block comment or a pragma, whose only line breaks are
+  inside its arguments (in a nested call, parentheses or an index), no longer
+  puts each argument on its own line. It still does after a `//` comment, or when
+  the source breaks the line at an operator of the argument itself.
+
+### Fixed
+
+- Formatter: a structure that extends a type from a library
+  (`TYPE ST_A EXTENDS Lib.ST_Base`) keeps the full name. It used to come out
+  as `EXTENDS Lib`, which broke the declaration.
+- Formatter: `ref=`, `s=` and `r=` are now recognized in any case. In lower case,
+  `refA ref= valueB;` used to be split into two statements. `REF`, `S` and `R`
+  followed by `=` in an expression (`IF REF=1 THEN`) are no longer refused.
+- Formatter: a literal such as `T#2S` or `INT#1` now ends where its value ends, so
+  `T#3S-T#1S`, `INT#1..INT#5` and `CASE` labels such as `INT#1:x := 1;` are no
+  longer refused, and the spacing around the operator is normalized. Typed literals
+  with a base (`WORD#16#FF`) are now accepted. A malformed value such as `T#1h30`
+  is now refused with a parse error.
 - Formatter: the formatting time of nested calls and parenthesized
   expressions no longer doubles with each level. A single statement nested
   about 20 levels deep could take longer than the extension's time limit,
@@ -51,26 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a `FOR` header, around `CASE` labels, before the `:=` or `;` of a
   declaration, around an `AT` address, on the `VAR` or `STRUCT` line, before
   `END_TYPE`, or a `//` comment on both the last argument of a call and its `);`.
-- Formatter: a structure that extends a type from a library
-  (`TYPE ST_A EXTENDS Lib.ST_Base`) keeps the full name. It used to come out
-  as `EXTENDS Lib`, which broke the declaration.
-- Formatter: a comment after the last argument of a call written on several
-  lines stays before the `)` instead of moving after the `;`. A comment before
-  the `;` of a declaration loses the space that followed it
-  (`a : INT (* c *) ;` becomes `a : INT (* c *);`).
-- Formatter: an `EXTENDS` or `IMPLEMENTS` type written on the line after the
-  keyword joins the header line, and so does an interface whose comma starts the
-  line. A list of interfaces broken after a comma is indented. They used to start
-  at the first column.
-- Formatter: with `trailing_comma_enum = "when_broken"`, a last comma written on
-  its own line goes right after the last value.
 - Formatter: formatting twice gives the same result for a commented argument
   list with a nested call on several lines, and for a structure or array
   initializer over its limit that starts on the line after `:=`.
-- Formatter: a call with a block comment or a pragma, whose only line breaks are
-  inside its arguments (in a nested call, parentheses or an index), no longer
-  puts each argument on its own line. It still does after a `//` comment, or when
-  the source breaks the line at an operator of the argument itself.
 
 ## [0.5.0] - 2026-11-06
 
