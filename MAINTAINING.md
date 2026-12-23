@@ -37,7 +37,7 @@ Release when `Unreleased` holds something worth shipping; there is no schedule.
    `main`, or with a locally built installer: `cargo xtask licenses generate`, then
    `build-vsix.ps1`, which also builds the CLI it bundles, then `ISCC` with both payloads (see
    [the installer README](editors/vs/installer/README.md#build)). The CI Windows job shows
-   the steps, and also runs `test-installer.ps1`, whose security fixture asks for elevation.
+   the steps, and also runs `test-installer.ps1`.
 2. Prepare the release on a branch:
 
    ```sh

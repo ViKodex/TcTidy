@@ -24,6 +24,10 @@ $package = 'TcTidy.VsExtension.dll'
 $workRoot = Join-Path ([System.IO.Path]::GetTempPath()) (
     'tctidy-installer-target-' + [guid]::NewGuid())
 $shellsRoot = Join-Path $workRoot 'shells'
+# Where the fixture keeps what a per-user install writes to the shell's user profile.
+$userKeyRoot = 'HKCU:\Software\TcTidyPayloadFixture'
+$manifest = [xml](Get-Content -LiteralPath (Join-Path $payloads['15'] 'extension.vsixmanifest') -Raw)
+$extensionId = $manifest.PackageManifest.Metadata.Identity.Id
 
 function Get-ShellIde([string]$Generation) {
     Join-Path $shellsRoot "xae$Generation\Common7\IDE"
@@ -35,6 +39,22 @@ function Get-ShellPackage([string]$Generation) {
 
 function Get-RecordKey([string]$Generation) {
     "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($appIds[$Generation])_is1"
+}
+
+function Get-UserExtension([string]$Generation) {
+    Join-Path $shellsRoot "user\$Generation.0_IsoShell\Extensions\TcTidy"
+}
+
+# The name=data pairs of an ExtensionManager key of a shell, TcTidy or not.
+function Get-UserValues([string]$Generation, [string]$Name) {
+    $key = Get-Item -LiteralPath "$userKeyRoot\$Generation.0_IsoShell\ExtensionManager\$Name"
+    @($key.GetValueNames() | Sort-Object | ForEach-Object { "$_=$($key.GetValue($_))" })
+}
+
+function Assert-Equal([string]$Label, $Actual, $Expected) {
+    if (($Actual -join '|') -cne ($Expected -join '|')) {
+        throw "${Label}: '$($Actual -join '|')' instead of '$($Expected -join '|')'"
+    }
 }
 
 function New-Shells {
@@ -63,6 +83,7 @@ function Remove-Shells {
             Remove-Item -LiteralPath (Get-RecordKey $generation) -Recurse -Force `
                 -ErrorAction SilentlyContinue
         }
+        Remove-Item -LiteralPath $userKeyRoot -Recurse -Force -ErrorAction SilentlyContinue
     } finally {
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $shellsRoot
     }
@@ -75,6 +96,17 @@ function Invoke-Setup([string]$Run, [string]$Label) {
         -FilePath (Join-Path $workRoot "TcTidySetup-$version.exe") `
         -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /PAYLOADFIXTUREROOT=$quotedRoot $arguments" `
         -Label $Label
+}
+
+# Setup exits with 7 when it refuses to install, before it changes anything.
+function Assert-SetupRefused([string]$Run, [string]$Label) {
+    try {
+        Invoke-Setup -Run $Run -Label $Label
+    } catch {
+        if ($_.Exception.Message -notmatch 'exit code 7$') { throw }
+        return
+    }
+    throw "$Label was not refused"
 }
 
 function Assert-Target {
@@ -207,6 +239,81 @@ try {
             }
         }
         Write-Host 'OK: a shell that does not exist fails the setup'
+    } finally {
+        Remove-Shells
+    }
+
+    # Per-user installs, next to another extension that must stay registered.
+    New-Shells
+    try {
+        $foreign = 'Other.Extension,1.0'
+        foreach ($name in 'EnabledExtensions', 'ExtensionTypes') {
+            $key = "$userKeyRoot\15.0_IsoShell\ExtensionManager\$name"
+            New-Item -Path $key -Force | Out-Null
+            Set-ItemProperty -LiteralPath $key -Name $foreign -Value 'other'
+        }
+        foreach ($version in '1.0.0', '2.0.0-test') {
+            Invoke-Setup -Run "$version /PAYLOADFIXTUREUSER=1 /SHELL=15.0" -Label "per-user setup $version"
+            $number = ($version -split '-')[0]
+            Assert-Equal "per-user $version EnabledExtensions" (Get-UserValues '15' 'EnabledExtensions') @(
+                "$foreign=other", "$extensionId,$number=$(Get-UserExtension '15')\")
+            Assert-Equal "per-user $version ExtensionTypes" (Get-UserValues '15' 'ExtensionTypes') @(
+                "$foreign=other", "$extensionId,$number=Microsoft.VisualStudio.VsPackage")
+        }
+        Assert-Equal 'per-user package' `
+            (Get-FileHash -LiteralPath (Join-Path (Get-UserExtension '15') $package)).Hash `
+            (Get-FileHash -LiteralPath (Join-Path $payloads['15'] $package)).Hash
+        $shellKey = Get-Item -LiteralPath "$userKeyRoot\15.0_IsoShell"
+        $managerKey = Get-Item -LiteralPath "$userKeyRoot\15.0_IsoShell\ExtensionManager"
+        foreach ($stamp in @(
+                @{ Key = $shellKey; Name = 'ConfigurationChanged' },
+                @{ Key = $managerKey; Name = 'ExtensionsChanged' })) {
+            Assert-Equal "$($stamp.Name) type" $stamp.Key.GetValueKind($stamp.Name) 'QWord'
+            $age = [DateTime]::UtcNow - [DateTime]::FromFileTimeUtc($stamp.Key.GetValue($stamp.Name))
+            if ([Math]::Abs($age.TotalMinutes) -gt 5) { throw "$($stamp.Name) is $age old" }
+        }
+        Assert-Equal 'shell folder after a per-user setup' `
+            (Get-ChildItem -LiteralPath (Get-ShellIde '15')).Name 'TcXaeShell.exe'
+        Write-Host 'OK: a per-user setup registers one version and leaves the shell folder alone'
+
+        Assert-SetupRefused -Run '2.0.0 /SHELL=15.0' -Label 'all-users setup over a per-user copy'
+        if (Test-Path -LiteralPath (Get-ShellPackage '15')) { throw 'setup left two copies in XAE 15' }
+        Write-Host 'OK: an all-users setup refuses a shell with a per-user copy'
+
+        # Another account can still add an all-users copy. Setup updates the user's one.
+        New-Item -ItemType Directory -Path (Split-Path -Parent (Get-ShellPackage '15')) | Out-Null
+        Set-Content -LiteralPath (Get-ShellPackage '15') -Value 'other copy' -Encoding ascii -NoNewline
+        Invoke-Setup -Run '3.0.0 /PAYLOADFIXTUREUSER=1 /SHELL=15.0' -Label 'per-user setup with two copies'
+        Assert-Equal 'EnabledExtensions with two copies' (Get-UserValues '15' 'EnabledExtensions') @(
+            "$foreign=other", "$extensionId,3.0.0=$(Get-UserExtension '15')\")
+        Assert-Equal 'the all-users copy' (Get-Content -LiteralPath (Get-ShellPackage '15') -Raw) 'other copy'
+        Write-Host 'OK: with two copies, a per-user setup updates the one of the user'
+
+        Invoke-WaitedProcess `
+            -FilePath (Join-Path (Get-UserExtension '15') 'unins000.exe') `
+            -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /PAYLOADFIXTUREROOT=`"$shellsRoot`"" `
+            -Label 'per-user uninstall'
+        foreach ($name in 'EnabledExtensions', 'ExtensionTypes') {
+            Assert-Equal "$name after uninstall" (Get-UserValues '15' $name) "$foreign=other"
+        }
+        if (Test-Path -LiteralPath (Join-Path (Get-UserExtension '15') $package)) {
+            throw 'the per-user uninstall left the package'
+        }
+        Write-Host 'OK: a per-user uninstall removes only TcTidy'
+    } finally {
+        Remove-Shells
+    }
+
+    New-Shells
+    try {
+        Invoke-Setup -Run '1.0.0 /SHELL=17.0' -Label 'all-users setup'
+        Assert-SetupRefused -Run '2.0.0 /PAYLOADFIXTUREUSER=1' -Label 'per-user setup over an all-users copy'
+        if (Test-Path -LiteralPath (Get-UserExtension '17')) { throw 'setup left two copies in XAE 17' }
+        Invoke-Setup -Run '2.0.0 /PAYLOADFIXTUREUSER=1 /SHELL=15.0' -Label 'per-user setup in the other shell'
+        if (-not (Test-Path -LiteralPath (Join-Path (Get-UserExtension '15') $package))) {
+            throw 'an all-users copy in XAE 17 blocked a per-user setup in XAE 15'
+        }
+        Write-Host 'OK: a per-user setup refuses only the shell with an all-users copy'
     } finally {
         Remove-Shells
     }

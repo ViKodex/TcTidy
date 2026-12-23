@@ -2,9 +2,9 @@
 ;
 ; The bundled tctidy.exe resolves Beckhoff's COM registrations for TcXaeShell
 ; 15.0 (x86 registry view) and 17.0 (x64 registry view). Setup installs into the
-; selected shell's all-users Extensions directory and forces a menu re-merge. It
-; preselects the shell that holds an older TcTidy, because a new version does
-; nothing in a shell it did not reach.
+; selected shell's Extensions directory, the current user's or the all-users one,
+; and forces a menu re-merge. It preselects the shell that holds an older TcTidy,
+; because a new version does nothing in a shell it did not reach.
 ;
 ; Built by CI for each release (see README.md). Version and shell-specific payload
 ; directories are passed in by the build:
@@ -42,6 +42,8 @@
   #define AppId15 "{6F2B4A7E-1C3D-4E5F-8A9B-0C1D2E3F4A5B}"
   #define AppId17 "{63FCDC0D-8D5F-4E75-9A60-8DA4D4C34CEC}"
 #endif
+; The identity in the VSIX manifests.
+#define ExtensionId "TcTidy.VsExtension.45a670ee-83ba-45e0-9ef7-25bc975f4406"
 #define PayloadFixtureAppId "{E36237D7-2F05-4E8E-99A5-AC006E028B04}"
 ; Not a version a release can have, so it never equals this setup's version.
 #define UnknownInstalledVersion "unknown"
@@ -76,12 +78,11 @@ Uninstallable=yes
 ; ownership after [InstallDelete] removes exact obsolete package files
 ; (TcTidy has no sharedfile entries).
 UninstallLogMode=overwrite
-; All-users shell extension directories and merge markers require elevation.
-#ifdef PayloadFixture
+; Only an all-users install requires elevation.
 PrivilegesRequired=lowest
-#else
-PrivilegesRequired=admin
-#endif
+PrivilegesRequiredOverridesAllowed=dialog
+; Inno Setup cannot look up the previous mode with an AppId that depends on the shell.
+UsePreviousPrivileges=no
 OutputDir=dist
 OutputBaseFilename=TcTidySetup-{#AppVersion}{#OutputSuffix}
 WizardStyle=modern
@@ -106,8 +107,9 @@ Type: files; Name: "{app}\Microsoft.VisualStudio.DpiAwareness.dll"
 [Registry]
 ; The AppId-specific, administrator-owned value lets uninstall recover only
 ; the selected generation. Foreign values in the private key are preserved.
-Root: HKLM; Subkey: "Software\ViKodex\TcTidy\XaeShell\{{#AppId15}"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: IsSelectedVersion15
-Root: HKLM; Subkey: "Software\ViKodex\TcTidy\XaeShell\{{#AppId17}"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: IsSelectedVersion17
+; A per-user copy needs none: its directory names the generation.
+Root: HKLM; Subkey: "Software\ViKodex\TcTidy\XaeShell\{{#AppId15}"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: IsSelectedVersion15 and IsAdminInstallMode
+Root: HKLM; Subkey: "Software\ViKodex\TcTidy\XaeShell\{{#AppId17}"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: IsSelectedVersion17 and IsAdminInstallMode
 #endif
 
 [Code]
@@ -116,6 +118,7 @@ const
   CopyOlder = 1;
   CopyCurrent = 2;
   CopyNewer = 3;
+  RegQWord = 11;
 
 var
   ShellVersions: TArrayOfString;
@@ -124,11 +127,23 @@ var
   ShellExtensionDirs: TArrayOfString;
   ShellMergeMarkers: TArrayOfString;
   ShellInstalledVersions: TArrayOfString;
+  ShellForAllUsers: array of Boolean;
   ShellSelectionPage: TInputOptionWizardPage;
   HasShellSelectionPage: Boolean;
   SelectedShellIndex: Integer;
+  RestartedForAllUsers: Boolean;
   UninstallMergeMarker: String;
   UninstallShellVersion: String;
+  UninstallUserShell: String;
+
+function ShellExecute(Window: HWND; Verb, FileName, Parameters, Directory: String;
+  ShowCommand: Integer): THandle;
+  external 'ShellExecuteW@shell32.dll stdcall';
+procedure GetSystemTimeAsFileTime(var Time: TFileTime);
+  external 'GetSystemTimeAsFileTime@kernel32.dll stdcall';
+function RegSetFileTime(RootKey: THandle; SubKey, ValueName: String;
+  ValueType: DWORD; var Data: TFileTime; Size: DWORD): Integer;
+  external 'RegSetKeyValueW@advapi32.dll stdcall';
 
 function AppIdOfGeneration(const Version: String): String;
 begin
@@ -138,26 +153,79 @@ begin
     Result := '{#AppId17}';
 end;
 
+function SetupIsForAllUsers(): Boolean;
+begin
+#ifdef PayloadFixture
+  Result := ExpandConstant('{param:PayloadFixtureUser|}') = '';
+#else
+  Result := IsAdminInstallMode();
+#endif
+end;
+
+{ The current user's extension directory and registry key of a shell. }
+function UserExtensionDir(const Version: String): String;
+begin
+#ifdef PayloadFixture
+  Result := ExpandConstant('{param:PayloadFixtureRoot|}\user\');
+#else
+  Result := ExpandConstant('{localappdata}\Beckhoff\TcXaeShell\');
+#endif
+  Result := Result + Version + '_IsoShell\Extensions\TcTidy';
+end;
+
+function UserShellKey(const Version: String): String;
+begin
+#ifdef PayloadFixture
+  Result := 'Software\TcTidyPayloadFixture\';
+#else
+  Result := 'Software\Beckhoff\TcXaeShell\';
+#endif
+  Result := Result + Version + '_IsoShell';
+end;
+
+function HoldsTcTidy(const ExtensionDir: String): Boolean;
+begin
+  Result := FileExists(AddBackslash(ExtensionDir) + 'TcTidy.VsExtension.dll');
+end;
+
 { What a shell holds: '' without TcTidy, otherwise the version its last setup
   recorded. The package DLL decides, because it is what the shell loads; a copy
   that no setup recorded has an unknown version. }
-function ReadInstalledVersion(const Version, ExtensionDir: String): String;
+function ReadInstalledVersion(const Version, ExtensionDir: String;
+  ForAllUsers: Boolean): String;
+var
+  RootKey: Integer;
 begin
   Result := '';
-  if not FileExists(AddBackslash(ExtensionDir) + 'TcTidy.VsExtension.dll') then
+  if not HoldsTcTidy(ExtensionDir) then
     Exit;
-  if not RegQueryStringValue(HKA,
+  RootKey := HKCU;
+#ifndef PayloadFixture
+  if ForAllUsers then
+    RootKey := HKLM;
+#endif
+  if not RegQueryStringValue(RootKey,
        'Software\Microsoft\Windows\CurrentVersion\Uninstall\' +
        AppIdOfGeneration(Version) + '_is1', 'DisplayVersion', Result) or
      (Trim(Result) = '') then
     Result := '{#UnknownInstalledVersion}';
 end;
 
+{ Setup handles the user's own copy if there is one, otherwise the one for all
+  users. This avoids a second copy in a shell. }
 procedure AddShellInstance(const Version, Architecture, Executable,
-  ExtensionDir, MergeMarker: String);
+  AllUsersExtensionDir, MergeMarker: String);
 var
   Index: Integer;
+  ForAllUsers: Boolean;
+  ExtensionDir: String;
 begin
+  ForAllUsers := not HoldsTcTidy(UserExtensionDir(Version)) and
+    (SetupIsForAllUsers() or HoldsTcTidy(AllUsersExtensionDir));
+  if ForAllUsers then
+    ExtensionDir := AllUsersExtensionDir
+  else
+    ExtensionDir := UserExtensionDir(Version);
   Index := GetArrayLength(ShellVersions);
   SetArrayLength(ShellVersions, Index + 1);
   SetArrayLength(ShellArchitectures, Index + 1);
@@ -165,12 +233,15 @@ begin
   SetArrayLength(ShellExtensionDirs, Index + 1);
   SetArrayLength(ShellMergeMarkers, Index + 1);
   SetArrayLength(ShellInstalledVersions, Index + 1);
+  SetArrayLength(ShellForAllUsers, Index + 1);
   ShellVersions[Index] := Version;
   ShellArchitectures[Index] := Architecture;
   ShellExecutables[Index] := Executable;
   ShellExtensionDirs[Index] := ExtensionDir;
   ShellMergeMarkers[Index] := MergeMarker;
-  ShellInstalledVersions[Index] := ReadInstalledVersion(Version, ExtensionDir);
+  ShellInstalledVersions[Index] :=
+    ReadInstalledVersion(Version, ExtensionDir, ForAllUsers);
+  ShellForAllUsers[Index] := ForAllUsers;
 end;
 
 function TakeField(var Remainder: String; var Field: String): Boolean;
@@ -982,6 +1053,19 @@ begin
     WizardForm.DirEdit.Text := ShellExtensionDirs[SelectedShellIndex];
 end;
 
+function NeedsAllUsersSetup(): Boolean;
+begin
+  Result := ShellForAllUsers[SelectedShellIndex] and not SetupIsForAllUsers();
+end;
+
+{ Runs this setup again as administrator. ShellExec refuses to start setup itself. }
+function RestartForAllUsers(): Boolean;
+begin
+  Result := ShellExecute(WizardForm.Handle, 'runas', ExpandConstant('{srcexe}'),
+    '/ALLUSERS /SHELL=' + ShellVersions[SelectedShellIndex], '',
+    SW_SHOWNORMAL) > 32;
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
@@ -990,6 +1074,19 @@ begin
     ApplyShellSelection();
     Result := SelectedShellIsValid();
   end;
+  if (CurPageID = wpReady) and not WizardSilent() and NeedsAllUsersSetup() then
+  begin
+    { Without the restart, PrepareToInstall explains why setup stops. }
+    RestartedForAllUsers := RestartForAllUsers();
+    Result := not RestartedForAllUsers;
+    if RestartedForAllUsers then
+      WizardForm.Close();
+  end;
+end;
+
+procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
+begin
+  Confirm := Confirm and not RestartedForAllUsers;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -1006,16 +1103,38 @@ begin
       ShellExecutables[SelectedShellIndex];
     Exit;
   end;
+  if NeedsAllUsersSetup() then
+  begin
+    Result := 'TcTidy is installed for all users in this shell. Ask an ' +
+      'administrator to update it (unattended: with /ALLUSERS), or to uninstall ' +
+      'it so that you can install TcTidy only for you.';
+    Exit;
+  end;
+  if SetupIsForAllUsers() and not ShellForAllUsers[SelectedShellIndex] then
+  begin
+    Result := 'TcTidy is installed only for you in this shell. Uninstall that ' +
+      'copy before you install TcTidy for all users.';
+    Exit;
+  end;
   Result := '';
 end;
 
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo,
   MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+var
+  Scope: String;
 begin
+  if NeedsAllUsersSetup() then
+    Scope := 'For all users (asks for administrator rights)'
+  else if SetupIsForAllUsers() then
+    Scope := 'For all users'
+  else
+    Scope := 'Only for you';
   Result := 'TwinCAT XAE Shell ' + ShellLabel(SelectedShellIndex) + ':' + NewLine +
     Space + ShellExecutables[SelectedShellIndex] + NewLine + NewLine +
     'TcTidy:' + NewLine +
-    Space + DescribeChange(ShellInstalledVersions[SelectedShellIndex], '{#AppVersion}');
+    Space + DescribeChange(ShellInstalledVersions[SelectedShellIndex], '{#AppVersion}') +
+    NewLine + Space + Scope;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -1042,22 +1161,80 @@ begin
   end;
 end;
 
+procedure DeleteExtensionValues(const SubKey: String);
+var
+  Names: TArrayOfString;
+  Index: Integer;
+begin
+  if RegGetValueNames(HKCU, SubKey, Names) then
+    for Index := 0 to GetArrayLength(Names) - 1 do
+      if Pos('{#ExtensionId},', Names[Index]) = 1 then
+        RegDeleteValue(HKCU, SubKey, Names[Index]);
+end;
+
+{ Sets the TcTidy copy that a shell loads for the current user, or none when
+  ExtensionDir is ''. From the user's Extensions directory, the shell loads only what
+  these values enable. Their names hold the version, so the previous one goes first.
+  The two timestamps make the shell re-merge every .pkgdef at its next start. }
+procedure RegisterUserExtension(const Version, ExtensionDir: String);
+var
+  ShellKey, ManagerKey, ValueName: String;
+  Now: TFileTime;
+begin
+  ShellKey := UserShellKey(Version);
+  ManagerKey := ShellKey + '\ExtensionManager';
+  DeleteExtensionValues(ManagerKey + '\EnabledExtensions');
+  DeleteExtensionValues(ManagerKey + '\ExtensionTypes');
+  if ExtensionDir <> '' then
+  begin
+    ValueName := '{#ExtensionId},' + WithoutVersionSuffix('{#AppVersion}');
+    RegWriteStringValue(HKCU, ManagerKey + '\EnabledExtensions', ValueName,
+      AddBackslash(ExtensionDir));
+    RegWriteStringValue(HKCU, ManagerKey + '\ExtensionTypes', ValueName,
+      'Microsoft.VisualStudio.VsPackage');
+  end;
+  GetSystemTimeAsFileTime(Now);
+  RegSetFileTime(HKCU, ShellKey, 'ConfigurationChanged', RegQWord, Now, 8);
+  RegSetFileTime(HKCU, ManagerKey, 'ExtensionsChanged', RegQWord, Now, 8);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
-    ForceShellRefresh(ShellMergeMarkers[SelectedShellIndex]);
+    if SetupIsForAllUsers() then
+    begin
+      ForceShellRefresh(ShellMergeMarkers[SelectedShellIndex]);
 #ifndef PayloadFixture
-    ClearConsoleComponentCache(ShellVersions[SelectedShellIndex]);
+      ClearConsoleComponentCache(ShellVersions[SelectedShellIndex]);
 #endif
+    end
+    else
+      RegisterUserExtension(ShellVersions[SelectedShellIndex],
+        ShellExtensionDirs[SelectedShellIndex]);
     Log(DescribeChange(ShellInstalledVersions[SelectedShellIndex], '{#AppVersion}'));
     Log(FinishedText());
   end;
 end;
 
+{ The generation of a per-user copy, or '' for any other directory. }
+function UserShellOf(const AppDir: String): String;
+begin
+  if CompareText(AppDir, UserExtensionDir('15.0')) = 0 then
+    Result := '15.0'
+  else if CompareText(AppDir, UserExtensionDir('17.0')) = 0 then
+    Result := '17.0'
+  else
+    Result := '';
+end;
+
 function InitializeUninstall(): Boolean;
 begin
+  Result := True;
   UninstallShellVersion := '';
+  UninstallUserShell := UserShellOf(ExpandConstant('{app}'));
+  if UninstallUserShell <> '' then
+    Exit;
   if not TryDeriveMergeMarker(ExpandConstant('{app}'), UninstallMergeMarker) then
   begin
     UninstallMergeMarker := '';
@@ -1070,7 +1247,6 @@ begin
     Log('The uninstall generation could not be verified; no XAE Shell cache ' +
       'will be touched.');
 #endif
-  Result := True;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -1083,5 +1259,10 @@ begin
 #endif
   end
   else if CurUninstallStep = usPostUninstall then
-    ForceShellRefresh(UninstallMergeMarker);
+  begin
+    if UninstallUserShell <> '' then
+      RegisterUserExtension(UninstallUserShell, '')
+    else
+      ForceShellRefresh(UninstallMergeMarker);
+  end;
 end;

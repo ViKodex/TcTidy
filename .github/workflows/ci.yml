@@ -139,7 +139,7 @@ jobs:
             "[$env:FILE]($env:URL) (sign in to GitHub to download it)"
             ''
             'It holds the code of this run, which nobody may have reviewed yet, and it is not'
-            'signed. Setup runs as administrator: install it only if you trust this code.'
+            'signed. Install it only if you trust this code.'
           ) >> $env:GITHUB_STEP_SUMMARY
 
   corpus:

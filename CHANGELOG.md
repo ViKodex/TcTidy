@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Installer (breaking): setup can install TcTidy only for you, without
+  administrator rights, and proposes that first. A TcTidy installed for all users
+  is still updated in place, as administrator. An unattended install for all users
+  now needs `/ALLUSERS`.
+
 ## [0.6.0] - 2026-12-23
 
 ### Changed
