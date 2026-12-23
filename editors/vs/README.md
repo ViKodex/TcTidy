@@ -166,6 +166,8 @@ an installed XAE shell.
   by CI.
 - The VSIX and the installer are not code-signed, so Windows SmartScreen reports an
   unknown publisher when you run the installer.
+- A copy installed only for you has [limits](installer/README.md#install-modes) with
+  AppLocker and when the shell runs from another account.
 
 ## Developing the Core
 

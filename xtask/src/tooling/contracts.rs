@@ -49,6 +49,8 @@ fn installer_contract(source: &str) -> Result {
             "uninsdeletevalue uninsdeletekeyifempty",
             "UninstallLogMode=overwrite",
             "UsePreviousAppDir=no",
+            "PrivilegesRequired=lowest",
+            "PrivilegesRequiredOverridesAllowed=dialog",
             "PreferredShellIndex(ShellInstalledVersions,",
             "WizardSilent()",
             "RunSecurityFixture() and ShellSelectionRuleHolds()",

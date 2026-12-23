@@ -104,8 +104,8 @@ cargo build --release -p tctidy-cli
 A TwinCAT XAE Shell extension brings the formatter into the IDE as a **Format with
 TcTidy** command. It installs into TcXaeShell 15.0 (x86) and 17.0 (x64). Install it
 with the `TcTidySetup-<version>.exe` attached to the
-[latest release](https://github.com/ViKodex/TcTidy/releases/latest) (administrator
-rights required), or build it from source; see
+[latest release](https://github.com/ViKodex/TcTidy/releases/latest) (no administrator
+rights needed to install it only for you), or build it from source; see
 [editors/vs/README.md](editors/vs/README.md) for what it does and how it works.
 
 The installer is not code-signed, so Windows SmartScreen warns about an unknown

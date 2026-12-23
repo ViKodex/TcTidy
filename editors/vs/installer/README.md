@@ -1,7 +1,38 @@
 # TcTidy installer (TwinCAT XAE Shell)
 
-`TcTidy.iss` builds the elevated Inno Setup package used to deploy TcTidy into a
-TwinCAT XAE Shell all-users extension directory.
+`TcTidy.iss` builds the Inno Setup package used to deploy TcTidy into a TwinCAT XAE
+Shell, for the current user or for all users.
+
+## Install modes
+
+Setup first asks for whom to install:
+
+| | Install for me only (default) | Install for all users |
+|---|---|---|
+| Administrator rights | no | yes |
+| Folder | `%LOCALAPPDATA%\Beckhoff\TcXaeShell\<15.0 or 17.0>_IsoShell\Extensions\TcTidy` | `Common7\IDE\Extensions\TcTidy` of the shell |
+| Unattended switch | `/CURRENTUSER` | `/ALLUSERS` |
+
+Setup avoids a second copy in a shell, because the user's copy hides the other one:
+
+- "Install for me only" updates an existing all-users copy in place: setup restarts
+  itself as administrator. An unattended run fails instead, with exit code 7. If you
+  already have your own copy as well, setup updates that one.
+- "Install for all users" fails with exit code 7 when the account that runs setup has its
+  own copy: uninstall that one first. Setup does not look for copies of other accounts.
+
+An unattended install needs the mode, `/VERYSILENT` and `/SUPPRESSMSGBOXES`. Without the
+mode it installs only for the account that runs it, which is of no use to a deployment
+that runs as SYSTEM. `/VERYSILENT` alone still shows the question.
+
+Install for all users when:
+
+- AppLocker is in force: its default rules block programs and DLLs in `%LOCALAPPDATA%`;
+- the shell runs from another account, such as a separate administrator account: it does
+  not see a copy installed only for you.
+
+Resetting the shell's user profile also removes a copy installed only for you. Run setup
+again to restore it.
 
 ## Target discovery
 
@@ -37,26 +68,28 @@ same text to its `/LOG`.
 
 For the selected instance, Setup:
 
-1. copies the extracted VSIX payload and `tctidy.exe` into
-   `Common7\IDE\Extensions\TcTidy`;
-2. touches `Common7\IDE\extension.configurationchanged` and
+1. copies the extracted VSIX payload and `tctidy.exe` into the folder of the install mode;
+2. for all users, touches `Common7\IDE\extension.configurationchanged` and
    `Common7\IDE\Extensions\extensions.configurationchanged`, so the shell rebuilds its
    menus and re-merges every `.pkgdef` (registration changes such as a new autoload rule)
    at its next start;
-3. resolves the physical-console user through Windows Management
+3. for all users, resolves the physical-console user through Windows Management
    Instrumentation and removes only that user's selected-generation
-   `ComponentModelCache`, best-effort.
+   `ComponentModelCache`, best-effort;
+4. only for you, registers the folder in `EnabledExtensions` and `ExtensionTypes`, under
+   `HKCU\Software\Beckhoff\TcXaeShell\<version>_IsoShell\ExtensionManager`, and updates
+   `ConfigurationChanged` and `ExtensionsChanged`, so the shell re-merges every `.pkgdef`
+   at its next start. Uninstall removes TcTidy from the first two and updates the
+   timestamps again.
 
 15.0 and 17.0 have distinct AppIds, so both generations can coexist and are upgraded or
-uninstalled independently. Uninstall derives the merge
+uninstalled independently. For an all-users copy, uninstall derives the merge
 marker from the installed extension path instead of reading target metadata from that
 directory. A generation-specific, administrator-owned registry value binds uninstall
 cache cleanup to the installed directory; its value is removed without deleting foreign
 values in the private key. An upgrade overwrites the previous uninstall log
 (`UninstallLogMode=overwrite`), so the log owns only the declared payload and uninstall
 preserves unrelated files in that directory.
-
-The all-users directory and merge marker require `PrivilegesRequired=admin`.
 
 The payload includes the project's license files, generated Cargo notices and machine-readable
 Cargo/NuGet inventories. Release validation derives the Rust inventory from the
@@ -88,7 +121,8 @@ whose uninstall log deletes the whole extension directory,
 the release-shaped payload and license inventory, payload ownership, uninstall cleanup,
 and foreign-file preservation without requiring TwinCAT on the CI runner. Finally it
 runs unattended installs over fixtures of both generations, with real uninstall records
-(`scripts/release/validate-installer-target.ps1`), to check which shell receives TcTidy.
+(`scripts/release/validate-installer-target.ps1`), to check which shell receives TcTidy
+and what a per-user install registers.
 
 ## Test builds
 
@@ -103,7 +137,7 @@ pull request, the build is that commit merged into its target branch, like the r
 the run.
 
 It installs like a release and replaces one of the same number. To go back, run the
-release's installer.
+release's installer. If you installed the test build only for you, uninstall it first.
 
-A test build is not signed and setup runs as administrator. Pull requests can come from
-anyone, so install one only after reading its code.
+A test build is not signed. Pull requests can come from anyone, so install one only after
+reading its code.
