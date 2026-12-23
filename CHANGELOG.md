@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### Changed
 
 - Formatter: a construct that always breaks (a logical chain over
@@ -491,5 +493,6 @@ diagnostics. While 0.x, formatter output may change between minor versions.
 - Standalone binaries: Windows x86_64 (static CRT, no Visual C++ runtime), Linux
   x86_64-gnu, and macOS x86_64 + aarch64.
 
-[Unreleased]: https://github.com/ViKodex/TcTidy/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/ViKodex/TcTidy/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/ViKodex/TcTidy/releases/tag/v0.6.0
 [0.5.0]: https://github.com/ViKodex/TcTidy/releases/tag/v0.5.0
