@@ -23,7 +23,8 @@ use rowan::{Checkpoint, GreenNode, GreenNodeBuilder};
 use text_size::{TextRange, TextSize};
 
 use crate::error::{ErrorKind, SyntaxError};
-use crate::kind::SyntaxKind::{self, EOF, ERROR};
+use crate::kind::SyntaxKind::{self, ASSIGN, EOF, EQ, ERROR, IDENT};
+use crate::kind::SyntaxKind::{REF_ASSIGN, RESET_ASSIGN, SET_ASSIGN};
 use crate::lexer::LexToken;
 
 /// How many levels of blocks, parentheses, calls, indexes and types may nest,
@@ -120,6 +121,30 @@ impl<'a> Parser<'a> {
         self.pos
     }
 
+    /// The assignment operator at the cursor, if any. `REF=`, `S=` and `R=` are
+    /// lexed as a name and `=`, because only the grammar can tell `a S= b` from
+    /// a comparison with a variable, `IF S=1`: call this after a whole operand,
+    /// where a name cannot start another one.
+    pub(crate) fn assign_op(&self) -> Option<SyntaxKind> {
+        if self.at(ASSIGN) {
+            return Some(ASSIGN);
+        }
+        let name = *self.sig.get(self.pos)?;
+        if self.tokens[name].kind != IDENT || self.tokens.get(name + 1)?.kind != EQ {
+            return None;
+        }
+        let start: usize = self.tokens[self.raw_pos..name]
+            .iter()
+            .fold(self.byte_pos, |at, t| at + usize::from(t.len));
+        let text = &self.text[start..start + usize::from(self.tokens[name].len)];
+        match text.to_ascii_uppercase().as_str() {
+            "REF" => Some(REF_ASSIGN),
+            "S" => Some(SET_ASSIGN),
+            "R" => Some(RESET_ASSIGN),
+            _ => None,
+        }
+    }
+
     // --- low-level token emission ---
 
     fn emit_raw(&mut self) {
@@ -150,6 +175,21 @@ impl<'a> Parser<'a> {
             self.pos += 1;
         }
     }
+
+    /// Consume the operator found by [`Parser::assign_op`] as one token.
+    pub(crate) fn bump_assign_op(&mut self, op: SyntaxKind) {
+        if op == ASSIGN {
+            return self.bump();
+        }
+        self.emit_leading_trivia();
+        let len = usize::from(self.tokens[self.raw_pos].len) + 1; // name and `=`
+        let text = &self.text[self.byte_pos..self.byte_pos + len];
+        self.builder.token(op.into_raw(), text);
+        self.byte_pos += len;
+        self.raw_pos += 2;
+        self.pos += 2;
+    }
+
     pub(crate) fn eat(&mut self, kind: SyntaxKind) -> bool {
         if self.at(kind) {
             self.bump();

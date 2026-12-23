@@ -58,8 +58,10 @@ tctidy-syntax ─► tctidy-format ─► tctidy ─► tctidy-cli
   they are never converted.
 - **`logos` lexer; hand-written callbacks** for what regex cannot express:
   depth-counting nested comments, verbatim brace-matched multi-line pragmas
-  (quote-aware), and `$`-escaped strings. Trivia is never skipped; the error
-  fallback yields an `ERROR` token, so the lexer is total.
+  (quote-aware), and `$`-escaped strings. `REF=`, `S=` and `R=` are lexed as a name
+  and `=`: only the parser can tell `a S= b` from `IF S=1`, and it joins them into
+  one token where an assignment operator can appear. Trivia is never skipped; the
+  error fallback yields an `ERROR` token, so the lexer is total.
 - **Direct-build, error-resilient parser:**
   the recursive-descent grammar drives a `GreenNodeBuilder` directly, using
   `checkpoint`/`start_node_at` for left-associative constructs, and emits trivia

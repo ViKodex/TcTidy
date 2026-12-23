@@ -89,10 +89,10 @@ fn jmp_stmt(p: &mut Parser) {
 fn expr_stmt(p: &mut Parser) {
     let cp = p.checkpoint();
     expr(p);
-    let kind = match p.current() {
-        ASSIGN | SET_ASSIGN | RESET_ASSIGN => ASSIGN_STMT,
-        REF_ASSIGN => REF_ASSIGN_STMT,
-        _ => {
+    let kind = match p.assign_op() {
+        Some(REF_ASSIGN) => REF_ASSIGN_STMT,
+        Some(_) => ASSIGN_STMT,
+        None => {
             p.start_at(cp, CALL_STMT);
             p.eat(SEMICOLON);
             p.finish_node();
@@ -100,8 +100,8 @@ fn expr_stmt(p: &mut Parser) {
         }
     };
     p.start_at(cp, kind);
-    while p.at(ASSIGN) || p.at(REF_ASSIGN) || p.at(SET_ASSIGN) || p.at(RESET_ASSIGN) {
-        p.bump(); // := / REF= / S= / R=
+    while let Some(op) = p.assign_op() {
+        p.bump_assign_op(op); // := / REF= / S= / R=
         expr(p);
     }
     p.eat(SEMICOLON);

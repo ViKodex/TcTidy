@@ -137,6 +137,62 @@ mod tests {
         assert_eq!(invalid[0].kind, SyntaxKind::ERROR);
     }
 
+    fn lex_texts(src: &str) -> Vec<(SyntaxKind, &str)> {
+        let mut rest = src;
+        lex(src)
+            .iter()
+            .map(|t| {
+                let (text, tail) = rest.split_at(usize::from(t.len));
+                rest = tail;
+                (t.kind, text)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hash_literals_end_with_their_value() {
+        use SyntaxKind::*;
+        let followers = [
+            ("+a", PLUS),
+            ("-1", MINUS),
+            ("-T#1S", MINUS),
+            ("..INT#5", DOTDOT),
+            (":x", COLON),
+            ("THEN", THEN_KW),
+            (")", R_PAREN),
+        ];
+        for (literal, kind) in [
+            ("INT#5", TYPED_LITERAL),
+            ("INT#-5", TYPED_LITERAL),
+            ("BYTE#2#1010_0101", TYPED_LITERAL),
+            ("WORD#16#1E", TYPED_LITERAL),
+            ("REAL#1.5E-3", TYPED_LITERAL),
+            ("T#2S", TIME_LITERAL),
+            ("T#0.5s", TIME_LITERAL),
+            ("T#-14ms", TIME_LITERAL),
+            ("t#12h_34m_15s", TIME_LITERAL),
+            ("LTIME#1000d15h23m12s34ms2us44ns", TIME_LITERAL),
+            ("D#2026-7-5", DATE_LITERAL),
+            ("LD#2026-07-05", DATE_LITERAL),
+            ("TOD#12:34:56.789", TOD_LITERAL),
+            ("DT#1970-01-01-00:00", DT_LITERAL),
+            ("LDATE_AND_TIME#2026-7-5-6:28:15.5", DT_LITERAL),
+        ] {
+            assert_eq!(lex_texts(literal), [(kind, literal)]);
+            for (follower, next) in followers {
+                let source = format!("{literal}{follower}");
+                let tokens = lex_texts(&source);
+                assert_eq!(tokens[0], (kind, literal), "{source}");
+                assert_eq!(tokens[1].0, next, "{source}");
+            }
+        }
+        assert_eq!(lex_texts("BOOL#TRUE"), [(TYPED_LITERAL, "BOOL#TRUE")]);
+        // A malformed value stays whole: two tokens could become two statements.
+        for source in ["T#1h30", "T#1sec", "INT#12abc"] {
+            assert_eq!(lex_texts(source), [(ERROR, source)]);
+        }
+    }
+
     /// Unterminated tokens consume to end of input: total byte coverage holds
     /// and the opening delimiter still yields its intended kind.
     #[test]

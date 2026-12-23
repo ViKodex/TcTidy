@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Formatter: a literal such as `T#2S` or `INT#1` now ends where its value ends, so
+  `T#3S-T#1S`, `INT#1..INT#5` and `CASE` labels such as `INT#1:x := 1;` are no
+  longer refused, and the spacing around the operator is normalized. Typed literals
+  with a base (`WORD#16#FF`) are now accepted. A malformed value such as `T#1h30`
+  is now refused with a parse error.
+- Formatter: `ref=`, `s=` and `r=` are now recognized in any case. In lower case,
+  `refA ref= valueB;` used to be split into two statements. `REF`, `S` and `R`
+  followed by `=` in an expression (`IF REF=1 THEN`) are no longer refused.
 - Formatter: a construct that always breaks (a logical chain over
   `logical_chain_max_inline`, a call with two or more named arguments, an
   initializer over its limit, an argument list written across several lines)
