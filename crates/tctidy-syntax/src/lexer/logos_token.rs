@@ -57,6 +57,8 @@ fn hash_literal(lex: &mut Lexer<LogosTok>) -> bool {
 }
 
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq)]
+// The patterns of one token repeat its callback.
+#[allow(clippy::duplicated_attributes)]
 #[logos(subpattern word = r"[A-Za-z_][A-Za-z0-9_]*")]
 #[logos(subpattern num = r"[0-9][0-9_]*")]
 #[logos(subpattern hex = r"[0-9A-Fa-f][0-9A-Fa-f_]*")]
