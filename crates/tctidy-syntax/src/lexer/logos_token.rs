@@ -14,6 +14,7 @@
 use logos::{Lexer, Logos};
 
 use super::callbacks::{scan_c_block_comment, scan_paren_block_comment, scan_pragma, scan_string};
+use crate::kind::keywords::keyword_kind;
 
 fn paren_comment(lex: &mut Lexer<LogosTok>) {
     let n = scan_paren_block_comment(lex.remainder());
@@ -40,7 +41,27 @@ fn typed_unicode_string(lex: &mut Lexer<LogosTok>) {
     lex.bump(n);
 }
 
+/// A literal ends at the first character that cannot continue its value. Only a
+/// keyword may follow without a space (`T#1sTHEN`): any other word glued to it
+/// means a malformed value (`T#1h30`), refused as a whole rather than cut in two.
+fn hash_literal(lex: &mut Lexer<LogosTok>) -> bool {
+    let rest = lex.remainder();
+    let end = rest
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(rest.len());
+    if end == 0 || keyword_kind(&rest[..end]).is_some() {
+        return true;
+    }
+    lex.bump(end);
+    false
+}
+
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq)]
+#[logos(subpattern word = r"[A-Za-z_][A-Za-z0-9_]*")]
+#[logos(subpattern num = r"[0-9][0-9_]*")]
+#[logos(subpattern hex = r"[0-9A-Fa-f][0-9A-Fa-f_]*")]
+#[logos(subpattern date = r"[0-9]+-[0-9]+-[0-9]+")]
+#[logos(subpattern clock = r"[0-9]+:[0-9]+(:[0-9]+(\.[0-9]+)?)?")]
 pub(crate) enum LogosTok {
     // --- trivia (kept, never skipped) ---
     #[regex(r"[ \t]+")]
@@ -74,8 +95,21 @@ pub(crate) enum LogosTok {
     RealExp,
     #[regex(r"[0-9][0-9_]*")]
     DecInt,
-    // typed / time / date literal: `<word>#<value>` (e.g. INT#100, T#1d2h, DT#...).
-    #[regex(r"[A-Za-z_][A-Za-z0-9_]*#[0-9A-Za-z_.+\-]*(?::[0-9A-Za-z_.+\-]+)*")]
+    // `<word>#<value>` literals, one pattern per family of values.
+    // Number: INT#-5, REAL#1.5E-3.
+    #[regex(r"(?&word)#[+-]?(?&num)(\.(?&num))?([eE][+-]?[0-9]+)?", hash_literal)]
+    // Based number or name: WORD#16#FF, BOOL#TRUE.
+    #[regex(r"(?&word)#([+-]?(?&num)#(?&hex)|(?&word))", hash_literal)]
+    // Duration: T#1d2h, LTIME#3us.
+    #[regex(
+        r"(?i:L?T|L?TIME)#[+-]?((?&num)(\.(?&num))?(?i:d|h|m|s|ms|us|ns)_?)+",
+        hash_literal
+    )]
+    #[regex(r"(?i:L?D|L?DATE)#(?&date)", hash_literal)]
+    #[regex(r"(?i:L?DT|L?DATE_AND_TIME)#(?&date)(-(?&clock))?", hash_literal)]
+    #[regex(r"(?i:L?TOD|L?TIME_OF_DAY)#(?&clock)", hash_literal)]
+    // No value: refused.
+    #[regex(r"(?&word)#")]
     HashLit,
     // located variable address: %IX0.0, %QW10, %MD100, %I*, %Q*.
     #[regex(r"%[IQM][XBWDL]?[0-9.]*\*?")]
@@ -88,14 +122,6 @@ pub(crate) enum LogosTok {
     // --- multi-char operators before single-char (longest match) ---
     #[token(":=")]
     Assign,
-    // IEC assignment operators (longest-match beats the `Ident` regex on the
-    // leading `REF`/`S`/`R` because of the trailing `=`).
-    #[token("REF=")]
-    RefAssign,
-    #[token("S=")]
-    SetAssign,
-    #[token("R=")]
-    ResetAssign,
     #[token("=>")]
     Arrow,
     #[token("<>")]

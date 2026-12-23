@@ -36,9 +36,6 @@ pub(crate) fn remap(tok: LogosTok, text: &str) -> SyntaxKind {
         LogosTok::DirectAddress => DIRECT_ADDRESS,
         LogosTok::Ident => classify_ident(text),
         LogosTok::Assign => ASSIGN,
-        LogosTok::RefAssign => REF_ASSIGN,
-        LogosTok::SetAssign => SET_ASSIGN,
-        LogosTok::ResetAssign => RESET_ASSIGN,
         LogosTok::Arrow => ARROW,
         LogosTok::Neq => NEQ,
         LogosTok::Lte => LTE,
@@ -72,10 +69,10 @@ fn classify_hash_lit(text: &str) -> SyntaxKind {
     }
     let prefix = text.split('#').next().unwrap_or("");
     match prefix.to_ascii_uppercase().as_str() {
-        "T" | "TIME" | "LTIME" => TIME_LITERAL,
-        "D" | "DATE" | "LDATE" => DATE_LITERAL,
-        "TOD" | "TIME_OF_DAY" | "LTOD" => TOD_LITERAL,
-        "DT" | "DATE_AND_TIME" | "LDT" => DT_LITERAL,
+        "T" | "TIME" | "LT" | "LTIME" => TIME_LITERAL,
+        "D" | "DATE" | "LD" | "LDATE" => DATE_LITERAL,
+        "TOD" | "TIME_OF_DAY" | "LTOD" | "LTIME_OF_DAY" => TOD_LITERAL,
+        "DT" | "DATE_AND_TIME" | "LDT" | "LDATE_AND_TIME" => DT_LITERAL,
         _ => TYPED_LITERAL,
     }
 }
