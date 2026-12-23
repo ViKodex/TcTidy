@@ -211,8 +211,8 @@ begin
     Result := '{#UnknownInstalledVersion}';
 end;
 
-{ Setup handles the copy that the shell loads: the user's own if there is one,
-  otherwise the one for all users. This avoids a second copy in a shell. }
+{ Setup handles the user's own copy if there is one, otherwise the one for all
+  users. This avoids a second copy in a shell. }
 procedure AddShellInstance(const Version, Architecture, Executable,
   AllUsersExtensionDir, MergeMarker: String);
 var
@@ -1105,8 +1105,9 @@ begin
   end;
   if NeedsAllUsersSetup() then
   begin
-    Result := 'TcTidy is installed for all users in this shell. Only an ' +
-      'administrator can update it (unattended: with /ALLUSERS).';
+    Result := 'TcTidy is installed for all users in this shell. Ask an ' +
+      'administrator to update it (unattended: with /ALLUSERS), or to uninstall ' +
+      'it so that you can install TcTidy only for you.';
     Exit;
   end;
   if SetupIsForAllUsers() and not ShellForAllUsers[SelectedShellIndex] then

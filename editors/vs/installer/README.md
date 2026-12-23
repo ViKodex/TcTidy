@@ -13,7 +13,7 @@ Setup first asks for whom to install:
 | Folder | `%LOCALAPPDATA%\Beckhoff\TcXaeShell\<15.0 or 17.0>_IsoShell\Extensions\TcTidy` | `Common7\IDE\Extensions\TcTidy` of the shell |
 | Unattended switch | `/CURRENTUSER` | `/ALLUSERS` |
 
-Setup avoids a second copy in a shell, because the user's copy hides the other one:
+Setup avoids a second copy in a shell, because it loads only one of them:
 
 - "Install for me only" updates an existing all-users copy in place: setup restarts
   itself as administrator. An unattended run fails instead, with exit code 7. If you

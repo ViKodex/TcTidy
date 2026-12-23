@@ -280,7 +280,7 @@ try {
         if (Test-Path -LiteralPath (Get-ShellPackage '15')) { throw 'setup left two copies in XAE 15' }
         Write-Host 'OK: an all-users setup refuses a shell with a per-user copy'
 
-        # Another account can still add an all-users copy. The shell loads the user's one.
+        # Another account can still add an all-users copy. Setup updates the user's one.
         New-Item -ItemType Directory -Path (Split-Path -Parent (Get-ShellPackage '15')) | Out-Null
         Set-Content -LiteralPath (Get-ShellPackage '15') -Value 'other copy' -Encoding ascii -NoNewline
         Invoke-Setup -Run '3.0.0 /PAYLOADFIXTUREUSER=1 /SHELL=15.0' -Label 'per-user setup with two copies'
