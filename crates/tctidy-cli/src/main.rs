@@ -175,8 +175,13 @@ fn process_file(
     } else {
         let src = String::from_utf8(bytes)
             .map_err(|e| eprintln!("tctidy: {}: not valid UTF-8: {e}", path.display()))?;
-        let out = format_st(&src, section, opts)
+        // The mark belongs to the file, not to the ST passed to the parser.
+        let without_bom = src.strip_prefix('\u{FEFF}');
+        let mut out = format_st(without_bom.unwrap_or(&src), section, opts)
             .map_err(|e| eprintln!("tctidy: {}: {e}", path.display()))?;
+        if without_bom.is_some() {
+            out.insert(0, '\u{FEFF}');
+        }
         let changed = out != src;
         (src, out.into_bytes(), changed)
     };

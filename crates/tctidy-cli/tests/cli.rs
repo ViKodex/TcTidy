@@ -564,6 +564,36 @@ const FINAL_NEWLINE_CASES: [(&str, &str, &str); 3] = [
 const BOM: &str = "\u{FEFF}";
 
 #[test]
+fn raw_st_file_keeps_its_leading_byte_order_mark() {
+    use std::ffi::OsStr;
+
+    let input = format!("{BOM}x := 1;\ny:=2;\n");
+    let path = temp_file("raw-bom", "st", input.as_bytes());
+    let file = path.as_os_str();
+    let mode = OsStr::new("--impl");
+    let diff = OsStr::new("--diff");
+
+    let (out, err, code) = run_args(&[mode, diff, file]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains(&format!(" {BOM}x := 1;\n")), "{out}");
+    assert!(out.contains("+y := 2;"), "{out}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), input);
+
+    let (_, err, code) = run_args(&[mode, file]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("{BOM}x := 1;\ny := 2;\n")
+    );
+    let (_, err, code) = run_args(&[mode, OsStr::new("--check"), file]);
+    assert_eq!(code, 0, "{err}");
+    let (out, err, code) = run_args(&[mode, diff, file]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.is_empty(), "{out}");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn stdin_raw_st_skips_a_leading_byte_order_mark() {
     let (out, code) = run_stdin(&["-", "--impl"], &format!("{BOM}x:=1;"));
     assert_eq!((out.as_str(), code), ("x := 1;", 0));

@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is still updated in place, as administrator. An unattended install for all users
   now needs `/ALLUSERS`.
 
+### Fixed
+
+- CLI: format raw ST files with a leading UTF-8 byte order mark and keep the mark on disk.
+
 ## [0.6.0] - 2026-12-23
 
 ### Changed
